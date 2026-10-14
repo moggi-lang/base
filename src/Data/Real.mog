@@ -1,0 +1,137 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+module Data.Real
+  ( Integral(..)
+  , Fractional(..)
+  , Floating(..)
+  , fromIntegral
+  , even
+  , odd
+  , (^)
+  , (^^)
+  , gcd
+  , lcm
+  ) where
+
+import Data.Num
+import Data.Ord
+import Data.Enum
+import Data.Tuple
+import Data.Bool
+import Data.Function
+import Moggi.Err
+import Moggi.Internal.Base
+import Moggi.Internal.Prim
+
+infixr 8 ^, ^^
+infixr 8 **
+infixl 7 `quot`, `rem`, `div`, `mod`
+infixl 7 /
+
+-- Integer is bootstrap-available; instances live in the module that defines the
+-- type (`Data.Integer`, `Data.Int`).
+
+class Num a => Fractional a where
+  (/) :: a -> a -> a
+  recip :: a -> a
+
+-- | Trigonometric and hyperbolic functions and related functions.
+--
+-- The methods with a default body are exactly `base`'s: @('**')@, @'logBase'@,
+-- @'sqrt'@, @'tan'@, @'tanh'@, @'log1p'@, @'expm1'@, @'log1pexp'@ and @'log1mexp'@.
+class Fractional a => Floating a where
+  -- | The constant @π@.
+  pi :: a
+  -- | @'exp' x@ is the exponential of @x@.
+  exp :: a -> a
+  -- | @'log' x@ is the natural logarithm of @x@.
+  log :: a -> a
+  -- | @'sqrt' x@ is the square root of @x@.
+  sqrt :: a -> a
+  -- | @'x' ** 'y'@ raises @x@ to the power @y@.
+  (**) :: a -> a -> a
+  -- | @'logBase' b x@ is the logarithm of @x@ to base @b@.
+  logBase :: a -> a -> a
+  -- | @'sin'@, @'cos'@ and @'tan'@ are the trigonometric functions.
+  sin, cos, tan :: a -> a
+  -- | @'asin'@, @'acos'@ and @'atan'@ are the inverse trigonometric functions.
+  asin, acos, atan :: a -> a
+  -- | @'sinh'@, @'cosh'@ and @'tanh'@ are the hyperbolic functions.
+  sinh, cosh, tanh :: a -> a
+  -- | @'asinh'@, @'acosh'@ and @'atanh'@ are the inverse hyperbolic functions.
+  asinh, acosh, atanh :: a -> a
+  -- | @'log1p' x@ computes @'log' (1 + x)@, but provides more precise results
+  -- for small (absolute) values of @x@ if possible.
+  log1p :: a -> a
+  -- | @'expm1' x@ computes @'exp' x - 1@, but provides more precise results for
+  -- small (absolute) values of @x@ if possible.
+  expm1 :: a -> a
+  -- | @'log1pexp' x@ computes @'log' (1 + 'exp' x)@, but provides more precise
+  -- results if possible.
+  log1pexp :: a -> a
+  -- | @'log1mexp' x@ computes @'log' (1 - 'exp' x)@, but provides more precise
+  -- results if possible.
+  log1mexp :: a -> a
+
+  (**) x y = exp (log x * y)
+  logBase x y = log y / log x
+  sqrt x = x ** 0.5
+  tan x = sin x / cos x
+  tanh x = sinh x / cosh x
+  log1p x = log (1 + x)
+  expm1 x = exp x - 1
+  log1pexp x = log1p (exp x)
+  log1mexp x = log1p (negate (exp x))
+
+class (Num a, Ord a, Enum a) => Integral a where
+  quot, rem, div, mod :: a -> a -> a
+  quotRem, divMod :: a -> a -> (a, a)
+  toInteger :: a -> Integer
+
+fromIntegral :: (Integral a, Num b) => a -> b
+fromIntegral x = fromInteger (toInteger x)
+
+even :: Integral a => a -> Bool
+even n = n `rem` 2 == 0
+
+odd :: Integral a => a -> Bool
+odd = not . even
+
+-- | Raise a number to a non-negative integral power.
+(^) :: (Num a, Integral b) => a -> b -> a
+x0 ^ y0 = case y0 < 0 of
+  True -> errorWithoutStackTrace "Negative exponent"
+  False -> powAcc x0 y0 1
+
+-- Exponentiation by squaring, left to right: @x ^ y * z@. Each step halves the
+-- exponent, so the recursion is as deep as the exponent is wide, not as large
+-- as it is. The accumulator is what makes it tail-recursive.
+powAcc :: (Num a, Integral b) => a -> b -> a -> a
+powAcc x y z = case y == 0 of
+  True -> z
+  False -> case even y of
+    True -> powAcc (x * x) (y `quot` 2) z
+    False -> powAcc (x * x) (y `quot` 2) (z * x)
+
+-- | Raise a number to an integral power.
+(^^) :: (Fractional a, Integral b) => a -> b -> a
+x ^^ n = case n >= 0 of
+  True -> x ^ n
+  False -> recip (x ^ negate n)
+
+-- @'gcd' 4 2 = 2@, @'gcd' (-4) 6 = 2@, @'gcd' 0 4@ = @4@, @'gcd' 0 0@ = @0@ —
+-- the common divisor that is \"greatest\" in the divisibility preordering.
+--
+-- Note: since for signed fixed-width integer types @'abs' 'minBound' < 0@, the
+-- result may be negative if one of the arguments is @'minBound'@ (and
+-- necessarily is if the other is @0@ or @'minBound'@) for such types.
+gcd :: Integral a => a -> a -> a
+gcd x y = gcd' (abs x) (abs y)
+  where
+    gcd' a 0 = a
+    gcd' a b = gcd' b (a `rem` b)
+
+-- | @'lcm' x y@ is the smallest positive integer that both @x@ and @y@ divide.
+lcm :: Integral a => a -> a -> a
+lcm _ 0 = 0
+lcm 0 _ = 0
+lcm x y = abs ((x `quot` gcd x y) * y)

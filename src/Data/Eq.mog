@@ -1,0 +1,47 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+module Data.Eq
+  ( Eq(..)
+  ) where
+
+import Data.Bool
+import Moggi.Internal.Base
+import Moggi.Internal.Prim
+
+infix 4 ==, /=
+
+-- | The 'Eq' class defines equality ('==') and inequality ('/=').
+-- All the basic datatypes exported by the "Prelude" are instances of 'Eq',
+-- and 'Eq' may be derived for any datatype whose constituents are also
+-- instances of 'Eq'.
+--
+-- Moggi defines no laws for 'Eq'. However, instances are
+-- encouraged to follow these properties:
+--
+-- [__Reflexivity__]: @x == x@ = 'True'
+-- [__Symmetry__]: @x == y@ = @y == x@
+-- [__Transitivity__]: if @x == y && y == z@ = 'True', then @x == z@ = 'True'
+-- [__Extensionality__]: if @x == y@ = 'True' and @f@ is a function
+-- whose return type is an instance of 'Eq', then @f x == f y@ = 'True'
+-- [__Negation__]: @x /= y@ = @not (x == y)@
+class Eq a where
+  (==), (/=) :: a -> a -> Bool
+
+  (/=) x y = boolNot# (x == y)
+  (==) x y = boolNot# (x /= y)
+  {-# MINIMAL (==) | (/=) #-}
+
+instance Eq Bool where
+  (==) a b = boolEq# a b
+  (/=) a b = boolNe# a b
+
+-- | The machine scalars' instances live with the class: 'Int' and 'String'
+-- are the machine's (`Moggi.Internal.Base`), and the modules that compare them
+-- (`Data.Semigroup`'s `showsPrec` precedences, `Data.Maybe`, `Data.Tuple`) sit
+-- below `Data.Int` and `Data.String`.
+instance Eq Int where
+  (==) a b = intEq# a b
+  (/=) a b = intNe# a b
+
+instance Eq String where
+  (==) a b = stringEq# a b
+  (/=) a b = stringNe# a b

@@ -1,0 +1,13 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+-- | Converting strings to values: the 'Read' class and its functions.
+module Text.Read
+  ( Read(..)
+  ) where
+import Moggi.Internal.Base
+import Moggi.Internal.Prim
+
+-- Minimal Read matching Moggi's thin Show (single method). Stock deriving
+-- supports nullary enumerations; generalized newtype deriving reuses the
+-- underlying Read instance.
+class Read a where
+  read :: String -> a
