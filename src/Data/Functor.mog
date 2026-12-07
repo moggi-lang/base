@@ -61,3 +61,8 @@ unzipSecond pair = case pair of
 -- with every element replaced by @()@.
 void :: Functor f => f a -> f ()
 void x = () <$ x
+
+-- | A function is a functor over its result: @'map' f g@ applies @g@ and then
+-- @f@, so mapping composes on the right.
+instance Functor ((->) r) where
+  map f g = \x -> f (g x)

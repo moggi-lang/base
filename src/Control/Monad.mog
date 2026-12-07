@@ -203,6 +203,11 @@ mapAndUnzipM f (x : xs) = f x >>= (\yz ->
 ap :: Monad m => m (a -> b) -> m a -> m b
 ap mf ma = mf >>= (\f -> ma >>= (\a -> pure (f a)))
 
+-- | A function is a monad over its result: the input is threaded through the
+-- bind, so @m '>>=' k@ applies @k@ to @m@'s result at the same input.
+instance Monad ((->) r) where
+  (>>=) m k = \x -> k (m x) x
+
 instance Monad Maybe where
   (>>=) mx f = case mx of
     Nothing -> Nothing

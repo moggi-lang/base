@@ -84,6 +84,7 @@ import Data.Enum
 import Data.Eq
 import Data.Foldable
 import Data.Functor
+import Data.Monoid (Monoid)
 import Data.Ord
 import Data.Semigroup
 import Moggi.Err
@@ -177,6 +178,18 @@ instance Foldable (Tuple2 a1) where
 instance Traversable (Tuple2 a1) where
   traverse f t = case t of
     (x1, x2) -> pure (\y2 -> (x1, y2)) <*> f x2
+
+-- | A pair is an applicative in its second component; the first components are
+-- combined with '(<>)' and 'pure' starts from 'mempty'.
+instance Monoid a1 => Applicative (Tuple2 a1) where
+  pure x = (mempty, x)
+  (<*>) (w1, g) (w2, y) = (w1 <> w2, g y)
+
+-- | The same pair as a monad: each bind combines its output with the one
+-- before it.
+instance Monoid a1 => Monad (Tuple2 a1) where
+  (>>=) (w1, a) k = case k a of
+    (w2, b) -> (w1 <> w2, b)
 
 instance (Show a1, Show a2) => Show (Tuple2 a1 a2) where
   show t = case t of

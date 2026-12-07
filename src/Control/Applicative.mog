@@ -111,6 +111,12 @@ liftA3 f a b c = liftA2 f a b <*> c
 optional :: Alternative f => f a -> f (Maybe a)
 optional v = Just <$> v <|> pure Nothing
 
+-- | A function is an applicative over its result: the input is shared, so
+-- @'pure' x@ ignores it and @f '<*>' g@ applies both to the same one.
+instance Applicative ((->) r) where
+  pure = const
+  (<*>) f g = \x -> f x (g x)
+
 -- | Pointwise, like the wrapped type: only the 'Ord' is reversed.
 instance Applicative Down where
   pure x = Down x

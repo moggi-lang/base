@@ -23,7 +23,7 @@ data (:~~:) (a :: k1) (b :: k2) where
   HRefl :: a :~~: a
 
 -- | Types whose terms can decide equality of their type arguments.
-class TestEquality f where
+class TestEquality (f :: k -> Type) where
   testEquality :: f a -> f b -> Maybe (a :~: b)
 
 instance TestEquality ((:~:) a) where

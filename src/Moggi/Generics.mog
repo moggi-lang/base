@@ -54,6 +54,7 @@ import Data.Functor (Functor(..))
 import Data.Int
 import Data.String
 import Moggi.Internal.Base
+import Moggi.Internal.TypeLits (KnownSymbol(..), SSymbol, fromSSymbol)
 
 infixr 5 :+:
 infixr 6 :*:
@@ -164,8 +165,14 @@ data MetaProxy c = MetaProxy
 -- | Witness for a type-level Symbol (kind Symbol, not Type).
 data SymbolProxy (s :: Symbol) = SymbolProxy
 
-class KnownSymbol (s :: Symbol) where
-  symbolVal :: SymbolProxy s -> String
+-- | The string a type-level symbol names.
+--
+-- The class is "Moggi.Internal.TypeLits"'s: metadata reflection and
+-- "Moggi.TypeLits" read the same singletons, and a second class of that name
+-- would make a module importing both ambiguous. This is the 'SymbolProxy' form
+-- of the reader.
+symbolVal :: forall s. KnownSymbol s => SymbolProxy s -> String
+symbolVal _ = fromSSymbol (symbolSing :: SSymbol s)
 
 class Datatype d where
   datatypeName :: MetaProxy d -> String
