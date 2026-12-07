@@ -1,0 +1,201 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+
+-- | Type-level natural numbers.
+--
+-- A number written in a type, such as the @5@ of @Buffer 5@, is a /type/ of kind
+-- `Nat`. This module links those types to the values they stand for: `KnownNat`
+-- gives a term the number its type names, 'SNat' carries that number explicitly,
+-- and 'someNatVal' turns a 'Natural' nobody knows at compile time back into a
+-- type-level one.
+--
+-- The arithmetic is the compiler's: declare `(+)` or `Div` and it answers for
+-- literal operands, the way `Compare` answers for comparisons. Nothing has to be
+-- written in this module to make @8 + 8@ be @16@.
+--
+-- `KnownNat` has one instance per literal, as in @base@, and the compiler
+-- synthesizes it: @KnownNat 512@ holds wherever the literal is written, with no
+-- instance declaration in any module.
+module Moggi.TypeNats
+  ( -- * Nat Kind
+    Natural
+  , Nat
+    -- * Linking type and value level
+  , KnownNat(natSing)
+  , natVal
+  , natVal'
+  , SomeNat(..)
+  , someNatVal
+  , sameNat
+  , decideNat
+    -- ** Singleton values
+  , SNat
+  , pattern SNat
+  , fromSNat
+  , withSomeSNat
+  , withKnownNat
+    -- * Functions on type literals
+  , (<=)
+  , (<=?)
+  , (+)
+  , (*)
+  , (^)
+  , (-)
+  , CmpNat
+  , cmpNat
+  , Div
+  , Mod
+  , Log2
+  ) where
+
+import Data.Bool (Bool(..))
+import Data.Either (Either(..))
+import Data.Eq (Eq(..))
+import Data.Maybe (Maybe(..))
+import Data.Ord (Ord(..), Ordering(..))
+import Data.Proxy (Proxy(..))
+import Data.Type.Equality ((:~:)(..))
+import Data.Type.Ord (OrderingI(..), (<=), (<=?))
+import Data.Void (Void)
+import Moggi.Err (errorWithoutStackTrace)
+import Moggi.Internal.Prim
+import Moggi.Internal.TypeNats
+  ( KnownNat(natSing)
+  , SNat
+  , fromSNat
+  , withKnownNat
+  , withSomeSNat
+  , pattern SNat
+  )
+import Numeric.Natural (Natural)
+import Text.Read (Read(..))
+import Text.Show (Show(..))
+import Unsafe.Coerce (unsafeCoerce)
+
+infixl 6 +, -
+infixl 7 *
+infixr 8 ^
+
+-- | A type synonym for 'Natural', as in @base@: the kind `Nat` and the type
+-- 'Natural' are the same thing, one seen as a tag and one as a value.
+type Nat = Natural
+
+-- | The number a type names.
+--
+-- @
+-- natVal (Proxy :: Proxy 1024)   -- 1024
+-- @
+natVal :: forall n proxy. KnownNat n => proxy n -> Natural
+natVal _ = fromSNat (natSing :: SNat n)
+
+-- | 'natVal' under the name @base@ gives its unboxed-proxy form.
+--
+-- @base@ takes a @Proxy#@ here, which exists only to make the call free. Moggi
+-- has no unboxed proxies, so this takes the ordinary 'Proxy' and is the same
+-- function as 'natVal'.
+natVal' :: forall n proxy. KnownNat n => proxy n -> Natural
+natVal' = natVal
+
+-- | A type-level natural nobody knows at compile time, together with the
+-- instance that says which number it is.
+data SomeNat where
+  SomeNat :: forall n. KnownNat n => Proxy n -> SomeNat
+
+-- | 'SomeNat' from a singleton: the wrapper that hides the number.
+someNatOf :: forall n. KnownNat n => SNat n -> SomeNat
+someNatOf _ = SomeNat (Proxy :: Proxy n)
+
+-- | A 'Natural' as a type-level number.
+someNatVal :: Natural -> SomeNat
+someNatVal n = withSomeSNat n (\sn -> withKnownNat sn (someNatOf sn))
+
+instance Eq SomeNat where
+  (==) a b = case a of
+    SomeNat x -> case b of
+      SomeNat y -> natVal x == natVal y
+
+instance Ord SomeNat where
+  compare a b = case a of
+    SomeNat x -> case b of
+      SomeNat y -> compare (natVal x) (natVal y)
+
+instance Show SomeNat where
+  showsPrec p a = case a of
+    SomeNat x -> showsPrec p (natVal x)
+
+instance Read SomeNat where
+  readsPrec p xs = readSomeNats (readsPrec p xs)
+
+readSomeNats :: [(Natural, String)] -> [(SomeNat, String)]
+readSomeNats results = case results of
+  [] -> []
+  (n, rest) : more -> (someNatVal n, rest) : readSomeNats more
+
+-- | Evidence that two type-level numbers are the same, or else nothing.
+sameNat
+  :: forall a b proxy1 proxy2.
+     (KnownNat a, KnownNat b)
+  => proxy1 a
+  -> proxy2 b
+  -> Maybe (a :~: b)
+sameNat x y = case natVal x == natVal y of
+  True -> Just (unsafeCoerce Refl)
+  False -> Nothing
+
+-- | Either a proof that the two numbers are equal, or a refutation: a function
+-- from the equality to 'Void', which no value can supply.
+decideNat
+  :: forall a b proxy1 proxy2.
+     (KnownNat a, KnownNat b)
+  => proxy1 a
+  -> proxy2 b
+  -> Either (a :~: b -> Void) (a :~: b)
+decideNat x y = case natVal x == natVal y of
+  True -> Right (unsafeCoerce Refl)
+  False -> Left impossible
+  where
+    impossible :: a :~: b -> Void
+    impossible _p0 = case _p0 of
+      Refl -> errorWithoutStackTrace "decideNat: Impossible equality proof"
+
+-- | The order of two type-level numbers, with the witnesses that make the
+-- answer usable: 'EQI' carries the equality, 'LTI' and 'GTI' the order.
+cmpNat
+  :: forall a b proxy1 proxy2.
+     (KnownNat a, KnownNat b)
+  => proxy1 a
+  -> proxy2 b
+  -> OrderingI a b
+cmpNat x y = case compare (natVal x) (natVal y) of
+  -- `EQI` is only inhabitable when the two types are the same; the numbers
+  -- being equal at run time is what the coercion records.
+  EQ -> unsafeCoerce EQI
+  LT -> LTI
+  GT -> GTI
+
+-- | Addition of type-level naturals.
+type family (m :: Nat) + (n :: Nat) :: Nat
+
+-- | Multiplication of type-level naturals.
+type family (m :: Nat) * (n :: Nat) :: Nat
+
+-- | Exponentiation of type-level naturals.
+type family (m :: Nat) ^ (n :: Nat) :: Nat
+
+-- | Subtraction of type-level naturals, stopping at zero.
+type family (m :: Nat) - (n :: Nat) :: Nat
+
+-- | Division, rounded down. @Div x 0@ has no value, so it is left unreduced.
+type family Div (m :: Nat) (n :: Nat) :: Nat
+
+-- | Remainder. @Mod x 0@ has no value, so it is left unreduced.
+type family Mod (m :: Nat) (n :: Nat) :: Nat
+
+-- | Base-2 logarithm, rounded down. @Log2 0@ has no value, so it is left
+-- unreduced.
+type family Log2 (m :: Nat) :: Nat
+
+-- | The 'Ordering' of two type-level numbers, as a type.
+--
+-- A family of its own rather than a synonym for 'Compare', as in @base@; the
+-- compiler answers for two literals.
+type family CmpNat (a :: Nat) (b :: Nat) :: Ordering

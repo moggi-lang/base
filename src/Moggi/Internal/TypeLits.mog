@@ -1,0 +1,166 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+
+-- | The singletons behind "Moggi.TypeLits", kept apart from it because the
+-- generic-metadata classes of "Moggi.Generics" are the same @KnownSymbol@ and
+-- must not be declared twice: the module a program imports decides where the
+-- class comes from, and there is only one.
+--
+-- Nothing here needs a proxy, so nothing here imports "Data.Proxy".
+module Moggi.Internal.TypeLits
+  ( -- * Type-level strings
+    SSymbol
+  , KnownSymbol(symbolSing)
+  , pattern SSymbol
+  , fromSSymbol
+  , withSomeSSymbol
+  , withKnownSymbol
+    -- * Type-level characters
+  , SChar
+  , KnownChar(charSing)
+  , pattern SChar
+  , fromSChar
+  , withSomeSChar
+  , withKnownChar
+  ) where
+
+import Data.Bool (Bool(..))
+import Data.Char (Char)
+import Data.Eq (Eq(..))
+import Data.Maybe (Just, Maybe, Nothing)
+import Data.Ord (Ord(..), Ordering(..))
+import Data.String (String)
+import Data.Type.Coercion (Coercion(..), TestCoercion(..))
+import Data.Type.Equality ((:~:)(..), TestEquality(..))
+import Moggi.Internal.Prim
+import Text.Show (Show(..), showParen, showString, showsPrec)
+import Unsafe.Coerce (unsafeCoerce)
+
+-- | A value-level witness for a type-level string.
+newtype SSymbol (s :: Symbol) = UnsafeSSymbol_ String
+
+-- Nominal role: the string a value stores is the type it has.
+type role SSymbol nominal
+
+-- | The class that links a type-level string to its value. The compiler
+-- synthesizes one instance per literal, as @base@ does, so a program never
+-- writes one.
+class KnownSymbol (s :: Symbol) where
+  symbolSing :: SSymbol s
+
+-- | The witness a match on 'SSymbol' hands its body, used only to define that
+-- synonym.
+data KnownSymbolInstance (s :: Symbol) where
+  KnownSymbolInstance :: KnownSymbol s => KnownSymbolInstance s
+
+-- | The dictionary a match on 'SSymbol' recovers.
+knownSymbolInstance :: forall s. SSymbol s -> KnownSymbolInstance s
+knownSymbolInstance ss = withKnownSymbol ss mkKnownSymbolInstance
+  where
+    mkKnownSymbolInstance = KnownSymbolInstance :: KnownSymbol s => KnownSymbolInstance s
+
+-- | An explicitly bidirectional pattern synonym for an 'SSymbol': building one
+-- takes the implicit @'KnownSymbol' s@, and matching one brings it into scope,
+-- as in @base@.
+pattern SSymbol :: forall s. () => KnownSymbol s => SSymbol s
+
+pattern SSymbol <- (knownSymbolInstance -> KnownSymbolInstance)
+  where
+    SSymbol = symbolSing
+
+-- | The string an 'SSymbol' carries.
+fromSSymbol :: SSymbol s -> String
+fromSSymbol ss = case ss of
+  UnsafeSSymbol_ s -> s
+
+-- | Turn a 'String' into a singleton at a string the caller picks.
+withSomeSSymbol :: forall r. String -> (forall s. SSymbol s -> r) -> r
+withSomeSSymbol s k = k (UnsafeSSymbol_ s)
+
+-- | Use an explicit singleton as @'KnownSymbol'@ evidence.
+withKnownSymbol :: forall s r. SSymbol s -> (KnownSymbol s => r) -> r
+withKnownSymbol ss action = unsafeCoerce action (knownSymbolDict# ss)
+
+instance Eq (SSymbol s) where
+  _ == _ = True
+
+instance Ord (SSymbol s) where
+  compare _ _ = EQ
+
+instance Show (SSymbol s) where
+  showsPrec p ss = case ss of
+    UnsafeSSymbol_ s -> showParen (p > 10) (\t -> showString "SSymbol @" (showsPrec 11 s t))
+
+-- | A value-level witness for a type-level character.
+newtype SChar (c :: Char) = UnsafeSChar_ Char
+
+-- Nominal role: the character a value stores is the type it has.
+type role SChar nominal
+
+-- | The class that links a type-level character to its value. The compiler
+-- synthesizes one instance per literal, as @base@ does, so a program never
+-- writes one.
+class KnownChar (c :: Char) where
+  charSing :: SChar c
+
+-- | The witness a match on 'SChar' hands its body, used only to define that
+-- synonym.
+data KnownCharInstance (c :: Char) where
+  KnownCharInstance :: KnownChar c => KnownCharInstance c
+
+-- | The dictionary a match on 'SChar' recovers.
+knownCharInstance :: forall c. SChar c -> KnownCharInstance c
+knownCharInstance sc = withKnownChar sc mkKnownCharInstance
+  where
+    mkKnownCharInstance = KnownCharInstance :: KnownChar c => KnownCharInstance c
+
+-- | An explicitly bidirectional pattern synonym for an 'SChar': building one
+-- takes the implicit @'KnownChar' c@, and matching one brings it into scope,
+-- as in @base@.
+pattern SChar :: forall c. () => KnownChar c => SChar c
+
+pattern SChar <- (knownCharInstance -> KnownCharInstance)
+  where
+    SChar = charSing
+
+-- | The character an 'SChar' carries.
+fromSChar :: SChar c -> Char
+fromSChar sc = case sc of
+  UnsafeSChar_ c -> c
+
+-- | Turn a 'Char' into a singleton at a character the caller picks.
+withSomeSChar :: forall r. Char -> (forall c. SChar c -> r) -> r
+withSomeSChar c k = k (UnsafeSChar_ c)
+
+-- | Use an explicit singleton as @'KnownChar'@ evidence.
+withKnownChar :: forall c r. SChar c -> (KnownChar c => r) -> r
+withKnownChar sc action = unsafeCoerce action (knownCharDict# sc)
+
+instance Eq (SChar c) where
+  _ == _ = True
+
+instance Ord (SChar c) where
+  compare _ _ = EQ
+
+instance Show (SChar c) where
+  showsPrec p sc = case sc of
+    UnsafeSChar_ c -> showParen (p > 10) (\t -> showString "SChar @" (showsPrec 11 c t))
+
+instance TestEquality SSymbol where
+  testEquality a b = case fromSSymbol a == fromSSymbol b of
+    True -> Just (unsafeCoerce Refl)
+    False -> Nothing
+
+instance TestCoercion SSymbol where
+  testCoercion x y = case testEquality x y of
+    Just Refl -> Just Coercion
+    Nothing -> Nothing
+
+instance TestEquality SChar where
+  testEquality a b = case fromSChar a == fromSChar b of
+    True -> Just (unsafeCoerce Refl)
+    False -> Nothing
+
+instance TestCoercion SChar where
+  testCoercion x y = case testEquality x y of
+    Just Refl -> Just Coercion
+    Nothing -> Nothing

@@ -1,0 +1,104 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+
+-- | The singleton and the class behind "Moggi.TypeNats", kept in their own module
+-- so that the public list is @base@'s. @base@ does the same: its class lives in
+-- @GHC.Internal.TypeNats@.
+--
+-- Nothing here needs a proxy, so nothing here imports "Data.Proxy".
+module Moggi.Internal.TypeNats
+  ( KnownNat(natSing)
+  , SNat
+  , pattern SNat
+  , fromSNat
+  , withSomeSNat
+  , withKnownNat
+  ) where
+
+import Data.Bool (Bool(..))
+import Data.Eq (Eq(..))
+import Data.Maybe (Just, Maybe, Nothing)
+import Data.Ord (Ord(..), Ordering(..))
+import Data.Type.Coercion (Coercion(..), TestCoercion(..))
+import Data.Type.Equality ((:~:)(..), TestEquality(..))
+import Moggi.Internal.Prim
+import Numeric.Natural (Natural)
+import Text.Show (Show(..), showParen, showString, showsPrec)
+import Unsafe.Coerce (unsafeCoerce)
+
+-- | A value-level witness for a type-level natural number. For each @n@ there
+-- is one value that inhabits @'SNat' n@, aside from bottom.
+--
+-- The constructor is not exported: use 'natSing', the @SNat@ pattern, or
+-- 'withSomeSNat'.
+newtype SNat (n :: Nat) = UnsafeSNat_ Natural
+
+-- Nominal role: the number a value stores is the type it has, so a coercion
+-- may not replace one index with another the way a phantom parameter would.
+type role SNat nominal
+
+-- | The class that links a type-level natural to its value. The compiler
+-- synthesizes one instance per literal, as @base@ does, so a program never
+-- writes one:
+--
+-- > natVal (Proxy :: Proxy 1024)   -- the instance for 1024 is the compiler's
+class KnownNat (n :: Nat) where
+  natSing :: SNat n
+
+-- | The witness a match on 'SNat' hands its body, used only to define that
+-- synonym. @base@ uses the same type and gives it a @'KnownNat' n@ context, so
+-- a match on the constructor is what brings the constraint into scope.
+data KnownNatInstance (n :: Nat) where
+  KnownNatInstance :: KnownNat n => KnownNatInstance n
+
+-- | The dictionary a match on 'SNat' recovers, kept as a value so the @SNat@
+-- pattern can bring its @'KnownNat'@ into scope.
+knownNatInstance :: forall n. SNat n -> KnownNatInstance n
+knownNatInstance sn = withKnownNat sn mkKnownNatInstance
+  where
+    mkKnownNatInstance = KnownNatInstance :: KnownNat n => KnownNatInstance n
+
+-- | An explicitly bidirectional pattern synonym: constructing an @'SNat' n@
+-- takes the implicit @'KnownNat' n@ and stores it, and matching one brings
+-- @'KnownNat' n@ into scope, as it does in @base@.
+pattern SNat :: forall n. () => KnownNat n => SNat n
+
+pattern SNat <- (knownNatInstance -> KnownNatInstance)
+  where
+    SNat = natSing
+
+-- | The number an 'SNat' carries.
+fromSNat :: SNat n -> Natural
+fromSNat sn = case sn of
+  UnsafeSNat_ n -> n
+
+-- | Turn a 'Natural' into a singleton at a number the caller picks.
+--
+-- The continuation is quantified over the number: it can use the witness, and
+-- it cannot let it escape as any particular @'SNat' n@, because the number is
+-- not known outside.
+withSomeSNat :: forall r. Natural -> (forall n. SNat n -> r) -> r
+withSomeSNat n k = k (UnsafeSNat_ n)
+
+-- | Use an explicit singleton as @'KnownNat'@ evidence.
+withKnownNat :: forall n r. SNat n -> (KnownNat n => r) -> r
+withKnownNat sn action = unsafeCoerce action (knownNatDict# sn)
+
+instance Eq (SNat n) where
+  _ == _ = True
+
+instance Ord (SNat n) where
+  compare _ _ = EQ
+
+instance Show (SNat n) where
+  showsPrec p sn = case sn of
+    UnsafeSNat_ n -> showParen (p > 10) (\t -> showString "SNat @" (showsPrec 11 n t))
+
+instance TestEquality SNat where
+  testEquality a b = case fromSNat a == fromSNat b of
+    True -> Just (unsafeCoerce Refl)
+    False -> Nothing
+
+instance TestCoercion SNat where
+  testCoercion x y = case testEquality x y of
+    Just Refl -> Just Coercion
+    Nothing -> Nothing

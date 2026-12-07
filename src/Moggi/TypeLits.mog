@@ -1,0 +1,390 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+
+-- | Type-level literals: numbers (`Nat`), strings (`Symbol`) and characters
+-- (`Char`), with the classes that read them back as values and the type
+-- functions that compute with them.
+--
+-- This is @base@'s @GHC.TypeLits@ in one module: the natural-number half is
+-- re-exported from "Moggi.TypeNats", the string and character halves are
+-- re-exported from "Moggi.Internal.TypeLits". Each literal kind has the same
+-- pieces — a singleton (@SNat@, @SSymbol@, @SChar@), a class that stores one per
+-- literal (@KnownNat@, @KnownSymbol@, @KnownChar@), and an existential for a
+-- literal only known at run time ('SomeNat', 'SomeSymbol', 'SomeChar').
+--
+-- `Symbol` itself is the compiler's own kind, like `Nat`, so it is not an item
+-- this module can export: a signature writes @(s :: Symbol)@ without importing
+-- anything. `Nat` is here because it is a synonym for 'Natural', which is.
+--
+-- > portLabel :: String
+-- > portLabel = symbolVal (Proxy :: Proxy "host")
+--
+-- Each @KnownSymbol@, @KnownChar@ and @KnownNat@ instance is the compiler's:
+-- one is synthesized per literal, as @base@ does, so no module writes one and
+-- this module exports exactly what @base@ does.
+module Moggi.TypeLits
+  ( -- * Kinds
+    Natural
+  , Nat
+  , Symbol
+    -- * Linking type and value level
+  , KnownNat(natSing)
+  , natVal
+  , natVal'
+  , KnownSymbol(symbolSing)
+  , symbolVal
+  , symbolVal'
+  , KnownChar(charSing)
+  , charVal
+  , charVal'
+  , SomeNat(..)
+  , SomeSymbol(..)
+  , SomeChar(..)
+  , someNatVal
+  , someSymbolVal
+  , someCharVal
+  , sameNat
+  , sameSymbol
+  , sameChar
+  , decideNat
+  , decideSymbol
+  , decideChar
+  , OrderingI(..)
+  , cmpNat
+  , cmpSymbol
+  , cmpChar
+    -- ** Singleton values
+  , SNat
+  , SSymbol
+  , SChar
+  , pattern SNat
+  , pattern SSymbol
+  , pattern SChar
+  , fromSNat
+  , fromSSymbol
+  , fromSChar
+  , withSomeSNat
+  , withSomeSSymbol
+  , withSomeSChar
+  , withKnownNat
+  , withKnownSymbol
+  , withKnownChar
+    -- * Functions on type literals
+  , (<=)
+  , (<=?)
+  , (+)
+  , (*)
+  , (^)
+  , (-)
+  , Div
+  , Mod
+  , Log2
+  , AppendSymbol
+  , CmpNat
+  , CmpSymbol
+  , CmpChar
+  , ConsSymbol
+  , UnconsSymbol
+  , CharToNat
+  , NatToChar
+    -- * User-defined type errors
+  , TypeError
+  , ErrorMessage(..)
+    -- ** Messages
+  , Text
+  , ShowType
+  , (:<>:)
+  , (:$$:)
+  ) where
+
+import Data.Char (Char)
+import Data.Either (Either(..))
+import Data.Eq (Eq(..))
+import Data.Kind (Type)
+import Data.List (map)
+import Data.Maybe (Maybe(..))
+import Data.Ord (Ord(..))
+import Data.Proxy (Proxy(..))
+import Data.String (String)
+import Data.Type.Equality ((:~:)(..))
+import Data.Type.Ord (OrderingI(..))
+import Data.Void (Void)
+import Moggi.Err (errorWithoutStackTrace)
+import Moggi.Internal.Base
+import Moggi.Internal.TypeLits
+  ( KnownChar(charSing)
+  , KnownSymbol(symbolSing)
+  , SChar
+  , SSymbol
+  , fromSChar
+  , fromSSymbol
+  , pattern SChar
+  , pattern SSymbol
+  , withKnownChar
+  , withKnownSymbol
+  , withSomeSChar
+  , withSomeSSymbol
+  )
+import Moggi.TypeNats
+  ( CmpNat
+  , Div
+  , KnownNat(..)
+  , Log2
+  , Mod
+  , Nat
+  , Natural
+  , SNat
+  , SomeNat(..)
+  , cmpNat
+  , decideNat
+  , fromSNat
+  , natVal
+  , natVal'
+  , pattern SNat
+  , sameNat
+  , someNatVal
+  , withKnownNat
+  , withSomeSNat
+  , (<=)
+  , (<=?)
+  , (+)
+  , (-)
+  , (*)
+  , (^)
+  )
+import Numeric.Natural (Natural)
+import Text.Read (Read(..))
+import Text.Show (Show(..))
+import Unsafe.Coerce (unsafeCoerce)
+
+-- | The string a type names.
+symbolVal :: forall s proxy. KnownSymbol s => proxy s -> String
+symbolVal _ = fromSSymbol (symbolSing :: SSymbol s)
+
+-- | 'symbolVal' under the name @base@ gives its unboxed-proxy form; Moggi has
+-- no @Proxy#@, so this takes 'Proxy' and is the same function.
+symbolVal' :: forall s proxy. KnownSymbol s => proxy s -> String
+symbolVal' = symbolVal
+
+-- | A type-level string nobody knows at compile time.
+data SomeSymbol where
+  SomeSymbol :: forall s. KnownSymbol s => Proxy s -> SomeSymbol
+
+someSymbolOf :: forall s. KnownSymbol s => SSymbol s -> SomeSymbol
+someSymbolOf _ = SomeSymbol (Proxy :: Proxy s)
+
+-- | A 'String' as a type-level one.
+someSymbolVal :: String -> SomeSymbol
+someSymbolVal s = withSomeSSymbol s (\ss -> withKnownSymbol ss (someSymbolOf ss))
+
+instance Eq SomeSymbol where
+  (==) a b = case a of
+    SomeSymbol x -> case b of
+      SomeSymbol y -> symbolVal x == symbolVal y
+
+instance Ord SomeSymbol where
+  compare a b = case a of
+    SomeSymbol x -> case b of
+      SomeSymbol y -> compare (symbolVal x) (symbolVal y)
+
+instance Show SomeSymbol where
+  showsPrec p a = case a of
+    SomeSymbol x -> showsPrec p (symbolVal x)
+
+instance Read SomeSymbol where
+  readsPrec p xs = readSomeSymbols (readsPrec p xs)
+
+readSomeSymbols :: [(String, String)] -> [(SomeSymbol, String)]
+readSomeSymbols results = map toSymbol results
+  where
+    toSymbol result = case result of
+      (s, rest) -> (someSymbolVal s, rest)
+
+-- | The character a type names.
+charVal :: forall c proxy. KnownChar c => proxy c -> Char
+charVal _ = fromSChar (charSing :: SChar c)
+
+-- | 'charVal' under the name @base@ gives its unboxed-proxy form; Moggi has no
+-- @Proxy#@, so this takes 'Proxy' and is the same function.
+charVal' :: forall c proxy. KnownChar c => proxy c -> Char
+charVal' = charVal
+
+-- | A type-level character nobody knows at compile time.
+data SomeChar where
+  SomeChar :: forall c. KnownChar c => Proxy c -> SomeChar
+
+someCharOf :: forall c. KnownChar c => SChar c -> SomeChar
+someCharOf _ = SomeChar (Proxy :: Proxy c)
+
+-- | A 'Char' as a type-level one.
+someCharVal :: Char -> SomeChar
+someCharVal c = withSomeSChar c (\sc -> withKnownChar sc (someCharOf sc))
+
+instance Eq SomeChar where
+  (==) a b = case a of
+    SomeChar x -> case b of
+      SomeChar y -> charVal x == charVal y
+
+instance Ord SomeChar where
+  compare a b = case a of
+    SomeChar x -> case b of
+      SomeChar y -> compare (charVal x) (charVal y)
+
+instance Show SomeChar where
+  showsPrec p a = case a of
+    SomeChar x -> showsPrec p (charVal x)
+
+instance Read SomeChar where
+  readsPrec p xs = readSomeChars (readsPrec p xs)
+
+readSomeChars :: [(Char, String)] -> [(SomeChar, String)]
+readSomeChars results = map toChar results
+  where
+    toChar result = case result of
+      (c, rest) -> (someCharVal c, rest)
+
+-- | Evidence that two type-level strings are the same.
+sameSymbol
+  :: forall a b proxy1 proxy2.
+     (KnownSymbol a, KnownSymbol b)
+  => proxy1 a
+  -> proxy2 b
+  -> Maybe (a :~: b)
+sameSymbol x y = case symbolVal x == symbolVal y of
+  True -> Just (unsafeCoerce Refl)
+  False -> Nothing
+
+-- | Evidence that two type-level characters are the same.
+sameChar
+  :: forall a b proxy1 proxy2.
+     (KnownChar a, KnownChar b)
+  => proxy1 a
+  -> proxy2 b
+  -> Maybe (a :~: b)
+sameChar x y = case charVal x == charVal y of
+  True -> Just (unsafeCoerce Refl)
+  False -> Nothing
+
+-- | Either a proof that two type-level strings are equal, or a refutation.
+decideSymbol
+  :: forall a b proxy1 proxy2.
+     (KnownSymbol a, KnownSymbol b)
+  => proxy1 a
+  -> proxy2 b
+  -> Either (a :~: b -> Void) (a :~: b)
+decideSymbol x y = case symbolVal x == symbolVal y of
+  True -> Right (unsafeCoerce Refl)
+  False -> Left impossible
+  where
+    impossible :: a :~: b -> Void
+    impossible _p0 = case _p0 of
+      Refl -> errorWithoutStackTrace "decideSymbol: Impossible equality proof"
+
+-- | Either a proof that two type-level characters are equal, or a refutation.
+decideChar
+  :: forall a b proxy1 proxy2.
+     (KnownChar a, KnownChar b)
+  => proxy1 a
+  -> proxy2 b
+  -> Either (a :~: b -> Void) (a :~: b)
+decideChar x y = case charVal x == charVal y of
+  True -> Right (unsafeCoerce Refl)
+  False -> Left impossible
+  where
+    impossible :: a :~: b -> Void
+    impossible _p0 = case _p0 of
+      Refl -> errorWithoutStackTrace "decideChar: Impossible equality proof"
+
+-- | The order of two type-level strings.
+cmpSymbol
+  :: forall a b proxy1 proxy2.
+     (KnownSymbol a, KnownSymbol b)
+  => proxy1 a
+  -> proxy2 b
+  -> OrderingI a b
+cmpSymbol x y = case compare (symbolVal x) (symbolVal y) of
+  EQ -> unsafeCoerce EQI
+  LT -> LTI
+  GT -> GTI
+
+-- | The order of two type-level characters.
+cmpChar
+  :: forall a b proxy1 proxy2.
+     (KnownChar a, KnownChar b)
+  => proxy1 a
+  -> proxy2 b
+  -> OrderingI a b
+cmpChar x y = case compare (charVal x) (charVal y) of
+  EQ -> unsafeCoerce EQI
+  LT -> LTI
+  GT -> GTI
+
+-- | Concatenation of two type-level strings.
+type family AppendSymbol (m :: Symbol) (n :: Symbol) :: Symbol
+
+-- | A type-level string with one character put in front of it.
+type family ConsSymbol (c :: Char) (s :: Symbol) :: Symbol
+
+-- | A type-level string split into its first character and the rest.
+--
+-- @base@ gives this the kind @Maybe (Char, Symbol)@ and answers
+-- @'Just '(c, rest)@. Moggi promotes only the constructors a program declares
+-- and has no promoted pairs, so the result is an ordinary type here and the
+-- family has no equations: an application of it stays stuck.
+type family UnconsSymbol (s :: Symbol) :: Type
+
+-- | The code point of a type-level character.
+type family CharToNat (c :: Char) :: Nat
+
+-- | The type-level character with a given code point.
+type family NatToChar (n :: Nat) :: Char
+
+-- | The 'Ordering' of two type-level strings, as a type.
+--
+-- A family of its own rather than a synonym for 'Compare', as in @base@; the
+-- compiler answers for two literals.
+type family CmpSymbol (a :: Symbol) (b :: Symbol) :: Ordering
+
+-- | The 'Ordering' of two type-level characters, as a type.
+type family CmpChar (a :: Char) (b :: Char) :: Ordering
+
+-- | The kind a type-level error message has. A message is built from the
+-- constructors below, the way a value is built from data constructors.
+data ErrorMessage
+
+-- | Literal text.
+--
+-- Each message constructor is a family rather than a data constructor: @base@
+-- promotes @Text@ from a constructor of a data type, and a data declaration
+-- here cannot have a `Symbol` field, so a family of kind 'ErrorMessage' is how
+-- a message is built. The compiler reads these applications when it reports a
+-- 'TypeError'; `'Text` (the quote @base@'s programs write) names the same family.
+type family Text (s :: Symbol) :: ErrorMessage
+
+-- | The type the error is about, shown as the compiler would show it.
+--
+-- @base@ lets this hold a type of any kind (@ShowType :: k -> ErrorMessage@),
+-- so a type-level string or a type-level number can be shown too.
+type family ShowType (t :: k) :: ErrorMessage
+
+-- | Two messages side by side.
+type family (a :: ErrorMessage) :<>: (b :: ErrorMessage) :: ErrorMessage
+
+-- | Two messages one above the other.
+type family (a :: ErrorMessage) :$$: (b :: ErrorMessage) :: ErrorMessage
+
+-- | A type-level error.
+--
+-- A program writes @TypeError ('Text "…")@ where a type is expected and the
+-- compiler reports the message instead of a kind mismatch wherever the reduced
+-- type is needed, as @base@ does. A message that still mentions a variable
+-- leaves the application stuck. An instance may also require one --
+-- @instance TypeError msg => C T@ -- and that instance still matches every head
+-- it would match; using it reports the message at the use site, after the
+-- instance's variables are filled in, as @base@ does. A @TypeError@ written in
+-- a signature context -- a function's, a class method's, a constructor's --
+-- parses too and the message is reported at that declaration, as @base@ reports
+-- it: the constraint carries no dictionary, so no caller could discharge it. A
+-- 'TypeError' in a data constructor's field type is reported at the constructor
+-- as well, even nested inside another constructor, because no value of that
+-- field could exist.
+type family TypeError (m :: ErrorMessage) :: k
