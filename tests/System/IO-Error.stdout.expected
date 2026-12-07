@@ -13,3 +13,6 @@ kind in action: no error
 isUserError: True
 userError: user error (boom)
 location of userError: ctx
+missing   does not exist
+directory inappropriate type
+file      opened

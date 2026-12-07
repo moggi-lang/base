@@ -1,7 +1,7 @@
 module Main (main) where
 
 -- What a module gets for free: the implicit Prelude, name by name. Nothing is
--- imported here on purpose, so a name dropped from `lib/Prelude.mog` turns this
+-- imported here on purpose, so a name dropped from `libraries/base/src/Prelude.mog` turns this
 -- fixture into a compile error instead of a silent gap.
 --
 -- `fromRational` is the one method not exercised: it takes a `Rational`, and

@@ -1,7 +1,7 @@
 module Main (main) where
 
 import Data.Char qualified as C
-import Data.Either (Either(..))
+import Data.Either (Either(..), lefts, rights)
 import Data.List qualified as L
 import Data.String (String)
 import Data.String qualified as S
@@ -28,6 +28,10 @@ instance Ord Tag where
 data Rec = Rec { recEither :: Either Tag Tag, recPair :: (Tag, Tag) }
   deriving (Eq, Ord, Show)
 
+-- `lefts`/`rights` partition by constructor and keep the order of the input.
+sampleEithers :: [Either Int Int]
+sampleEithers = [Left 1, Right 2, Left 3, Right 4]
+
 main :: IO ()
 main = do
   putStrLn (show (((Left (Tag "a")) :: Either Tag Tag) == Left (Tag "A")))
@@ -46,3 +50,5 @@ main = do
   putStrLn
     (show
       (compare (Rec (Left (Tag "a")) (Tag "a", Tag "b")) (Rec (Right (Tag "a")) (Tag "a", Tag "b"))))
+  putStrLn (show (lefts sampleEithers))
+  putStrLn (show (rights sampleEithers))

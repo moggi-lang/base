@@ -1,0 +1,19 @@
+module Main (main) where
+
+import Data.Real (realToFrac)
+
+-- `Word` is unsigned, but its host representation is a signed 64-bit `Int`, so
+-- every value with bit 63 set is negative underneath. These are the operations
+-- that had read that bit as a sign bit: `toInteger maxBound` was -1, `div` and
+-- `quot` rounded towards zero instead of doing unsigned division, `rem` and
+-- `mod` followed from the same quotient, and `realToFrac` went through the
+-- `toInteger` instance. The divisor 10 keeps the quotients and remainders
+-- distinguishable from the signed results 0 and -1.
+main :: IO ()
+main = do
+  putStrLn (show (toInteger (maxBound :: Word)))
+  putStrLn (show (div (maxBound :: Word) 10))
+  putStrLn (show (quot (maxBound :: Word) 10))
+  putStrLn (show (rem (maxBound :: Word) 10))
+  putStrLn (show (mod (maxBound :: Word) 10))
+  putStrLn (show ((realToFrac (maxBound :: Word)) :: Double))

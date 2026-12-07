@@ -4,7 +4,7 @@ import Data.Char qualified as C
 import Data.List qualified as L
 import Data.String (String)
 import Data.String qualified as S
-import Data.Tuple (Tuple2, Tuple3, Tuple4)
+import Data.Tuple (Solo(Solo, MkSolo), Tuple0, Tuple1, Tuple2, Tuple3, Tuple4, Unit, getSolo, swap)
 
 -- Data.Tuple: Eq and Ord for tuples answer through the element's own instances,
 -- so a type with a custom Eq/Ord (`Tag` compares case-insensitively) behaves the
@@ -28,6 +28,25 @@ instance Ord Tag where
 data Rec = Rec { recPair :: (Tag, Tag), recTriple :: (Tag, Tag, Tag) }
   deriving (Eq, Ord, Show)
 
+-- `Solo` is the 1-tuple: it has a constructor, an accessor and its own
+-- `Functor` instance. `Unit` and `Tuple0` are the same type under two names.
+asUnit :: Unit
+asUnit = ()
+
+asTuple0 :: Tuple0
+asTuple0 = ()
+
+asTuple1 :: Tuple1 Int
+asTuple1 = Solo 9
+
+unitLabel :: Unit -> String
+unitLabel u = case u of
+  () -> "unit"
+
+tuple0Label :: Tuple0 -> String
+tuple0Label t = case t of
+  () -> "tuple0"
+
 main :: IO ()
 main = do
   putStrLn (show ((Tag "a", Tag "b") == (Tag "A", Tag "B")))
@@ -47,3 +66,25 @@ main = do
     (show
       (compare (Rec (Tag "a", Tag "b") (Tag "x", Tag "y", Tag "z"))
         (Rec (Tag "a", Tag "A") (Tag "x", Tag "y", Tag "z"))))
+  putStrLn (show (getSolo (Solo 21)))
+  putStrLn (show (getSolo (MkSolo 7)))
+  putStrLn (show (map (\x -> x + 1) (Solo 21)))
+  putStrLn (show (swap (True, False)))
+  putStrLn (show (getSolo asTuple1))
+  putStrLn (unitLabel asUnit)
+  putStrLn (tuple0Label asTuple0)
+  putStrLn (show (map (\x -> x + 1) (1, 2, 3)))
+  runTupleArity64
+
+-- Tuple64 is kind-registered; identity preserves a 64-tuple value.
+id64
+  :: (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)
+  -> (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)
+id64 x = x
+
+runTupleArity64 :: IO ()
+runTupleArity64 = do
+  let t = (1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)
+  case id64 t of
+    (a, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) ->
+      putStrLn (show a)

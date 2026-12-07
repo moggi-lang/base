@@ -81,3 +81,9 @@ log1pexp -1000 ~ 0: True
 log1pexp 50 == 50 + exp -50: True
 log1mexp -0.1 ~ -2.3521684610440907: True
 log1mexp -1000 ~ 0: True
+quarter 4.0 == 2.25: True
+1.5 + 2.5 == 4.0: True
+2.0 * 3.0 == 6.0: True
+10.0 / 4.0 == 2.5: True
+LT
+True

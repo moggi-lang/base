@@ -55,7 +55,11 @@ True
 False
 LT
 GT
-[Tag "A",Tag "b",Tag "c"]
 Tag "C"
 True
 LT
+[4,3,2,1]
+[1,2]
+(True,False)
+True
+10

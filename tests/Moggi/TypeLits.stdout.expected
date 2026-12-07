@@ -1,0 +1,19 @@
+AppendSymbol "host" "port"
+ConsSymbol 'a' "bc"
+NatToChar 97
+CharToNat 'a'
+host
+a
+prefix
+b
+same
+same
+host first
+a first
+prefix
+port
+z
+same
+same
+same
+same

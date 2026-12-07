@@ -1,12 +1,20 @@
 module Main (main) where
 
 import Data.List.NonEmpty
+import Data.List.NonEmpty qualified as NE
+import Moggi.IsList (IsList)
 
 -- Data.List.NonEmpty: the `:|` type, its indexing (`!!`, the same name base
 -- uses), the total `head`/`tail`/`last`/`init`, the conversions, and the
 -- `Show` that renders `:|` infix.
 xs :: NonEmpty Int
 xs = 1 :| [2, 3, 4]
+
+-- A list literal is accepted wherever a `NonEmpty` is expected (an argument,
+-- under `id`, inside `Just`, and as a nested list), and `toList` reads the
+-- `IsList` instance back out.
+nonEmptyHead :: NonEmpty Int -> Int
+nonEmptyHead (x :| _) = x
 
 main :: IO ()
 main = do
@@ -24,11 +32,19 @@ main = do
   putStrLn (show (sortWith negate (1 :| [3, 2])))
   putStrLn (show (take 2 xs))
   putStrLn (show (drop 2 xs))
-  putStrLn (show (zip xs (fromList ['a', 'b', 'c'])))
+  putStrLn (show (zip xs (NE.fromList ['a', 'b', 'c'])))
   putStrLn (show (unzip ((1, 'a') :| [(2, 'b')])))
   putStrLn (show (toList xs))
-  putStrLn (show ((fromList [7, 8]) :: NonEmpty Int))
+  putStrLn (show ((NE.fromList [7, 8]) :: NonEmpty Int))
   putStrLn (show (intersperse 0 xs))
   putStrLn (show (xs == 1 :| [2, 3, 4]))
   putStrLn (show (compare (1 :| []) (1 :| [2])))
   putStrLn (show (sconcat (([1, 2] :| [[3], [4, 5]]) :: NonEmpty [Int])))
+  putStrLn (show (nonEmptyHead [7, 8]))
+  putStrLn (show (toList ((id [5, 6]) :: NonEmpty Int)))
+  putStrLn (show (case [[1, 2], [3, 4]] :: [NonEmpty Int] of
+    ys : _ -> toList ys
+    [] -> []))
+  putStrLn (show (case (Just [7, 8]) :: Maybe (NonEmpty Int) of
+    Just ys -> toList ys
+    Nothing -> []))

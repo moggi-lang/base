@@ -1,6 +1,7 @@
 module Main (main) where
 
 import Data.Version (Version(..), showVersion, parseVersion, makeVersion)
+import Moggi.IsList (IsList(..))
 import Text.Read (read)
 
 -- Data.Version: `showVersion`, `Eq` (tag-order-insensitive), `Ord` (branch
@@ -18,3 +19,5 @@ main = do
   putStrLn (show (((read "1.2.3-tag1-tag2") :: Version) == Version [1, 2, 3] ["tag2", "tag1"]))
   putStrLn (showVersion (parseVersion "1.2.3-tag1-tag2"))
   putStrLn (show (parseVersion "2.0" == makeVersion [2, 0]))
+  putStrLn (showVersion ([1, 2, 3] :: Version))
+  putStrLn (show (toList ([1, 2, 3] :: Version)))

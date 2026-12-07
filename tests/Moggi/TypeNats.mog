@@ -1,0 +1,108 @@
+module Main (main) where
+
+import Data.Maybe (Maybe(..))
+import Data.Proxy (Proxy(..))
+import Data.Type.Coercion (Coercion(..), TestCoercion(..))
+import Data.Type.Equality ((:~:)(..), TestEquality(..))
+import Data.Type.Ord (OrderingI(..))
+import Moggi.TypeNats
+import Numeric.Natural (Natural)
+import Text.Show (Show(..))
+
+-- The type-level half: `+`, `-`, `*`, `^`, `Div`, `Mod` and `Log2` are the
+-- compiler's, so an index written as a computation is the same type as the
+-- literal it reduces to. Each of these ascriptions is the check. No
+-- `KnownNat` instance is declared: the compiler synthesizes one per literal.
+data Buffer (bytes :: Nat) = Buffer
+
+summed :: Buffer (1024 + 1024)
+summed = Buffer
+
+summedMatches :: Buffer 2048 -> String
+summedMatches _ = "1024 + 1024"
+
+divided :: Buffer (Div 512 32)
+divided = Buffer
+
+dividedMatches :: Buffer 16 -> String
+dividedMatches _ = "Div 512 32"
+
+remainder :: Buffer (Mod 100 8)
+remainder = Buffer
+
+remainderMatches :: Buffer 4 -> String
+remainderMatches _ = "Mod 100 8"
+
+logarithm :: Buffer (Log2 512)
+logarithm = Buffer
+
+logarithmMatches :: Buffer 9 -> String
+logarithmMatches _ = "Log2 512"
+
+-- The value-level half: the class reads the number back, the singleton carries
+-- it, and the existential hides it again.
+five :: Natural
+five = natVal (Proxy :: Proxy 5)
+
+carried :: Natural
+carried = fromSNat (natSing :: SNat 512)
+
+hidden :: Natural
+hidden = case someNatVal 12 of
+  SomeNat p -> natVal p
+
+rebuilt :: Natural
+rebuilt = withSomeSNat 42 (\sn -> withKnownNat sn (readBack sn))
+
+readBack :: forall n. KnownNat n => SNat n -> Natural
+readBack _ = natVal (Proxy :: Proxy n)
+
+same :: String
+same = case sameNat (Proxy :: Proxy 3) (Proxy :: Proxy 3) of
+  Just Refl -> "same"
+  Nothing -> "different"
+
+different :: String
+different = case decideNat (Proxy :: Proxy 3) (Proxy :: Proxy 5) of
+  Left _ -> "different"
+  Right _ -> "same"
+
+order :: String
+order = case cmpNat (Proxy :: Proxy 5) (Proxy :: Proxy 3) of
+  LTI -> "less"
+  _ -> "greater"
+
+-- A match on an `SNat` brings `KnownNat` into scope, as `base`'s provided
+-- context does, so the body reads the number back with no `withKnownNat`.
+matchReadsBack :: forall n. SNat n -> Natural
+matchReadsBack sn = case sn of
+  SNat -> natVal (Proxy :: Proxy n)
+
+-- The singleton's `TestEquality` and `TestCoercion` decide the index from the
+-- value, at kind `Nat`.
+sameSingleton :: String
+sameSingleton = case testEquality (natSing :: SNat 3) (natSing :: SNat 3) of
+  Just Refl -> "same"
+  Nothing -> "different"
+
+coercibleSingleton :: String
+coercibleSingleton = case testCoercion (natSing :: SNat 3) (natSing :: SNat 3) of
+  Just Coercion -> "same"
+  Nothing -> "different"
+
+main :: IO ()
+main = do
+  putStrLn (summedMatches summed)
+  putStrLn (dividedMatches divided)
+  putStrLn (remainderMatches remainder)
+  putStrLn (logarithmMatches logarithm)
+  putStrLn (show five)
+  putStrLn (show carried)
+  putStrLn (show hidden)
+  putStrLn (show rebuilt)
+  putStrLn same
+  putStrLn different
+  putStrLn order
+  putStrLn (show (matchReadsBack (natSing :: SNat 9)))
+  putStrLn sameSingleton
+  putStrLn coercibleSingleton

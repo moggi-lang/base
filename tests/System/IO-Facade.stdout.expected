@@ -1,0 +1,12 @@
+facade-ok
+"alpha\nbeta"
+Just "alpha"
+Just "beta"
+Nothing
+yx
+codes: 120 121
+line: z
+colour: Green
+read: Red
+"blue\nleft\n"
+[]

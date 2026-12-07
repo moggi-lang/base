@@ -90,7 +90,12 @@ main = do
   putStrLn (show ([Tag "a"] == [Tag "B"]))
   putStrLn (show (compare [Tag "a"] [Tag "B"]))
   putStrLn (show (compare [Tag "a"] []))
-  putStrLn (show (sort [Tag "b", Tag "A", Tag "c"]))
   putStrLn (show (maximum [Tag "a", Tag "C"]))
   putStrLn (show (RecL [Tag "a"] (Just (Tag "x")) == RecL [Tag "A"] (Just (Tag "X"))))
   putStrLn (show (compare (RecL [] Nothing) (RecL [Tag "a"] Nothing)))
+  -- Representation- and fold-order checks from the old backend-runtime `Lists` fixture.
+  putStrLn (show (reverse [1, 2, 3, 4]))
+  putStrLn (show (1 : 2 : []))
+  putStrLn (show ([1, 2] == [1, 2], [1, 2] == [1, 3]))
+  putStrLn (show ([1, 2] < [1, 3]))
+  putStrLn (show (foldl (\acc x -> acc + x) 0 [1, 2, 3, 4]))

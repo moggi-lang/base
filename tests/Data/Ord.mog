@@ -1,7 +1,7 @@
 module Main (main) where
 
 import Data.List (sortBy)
-import Data.Ord (Down(Down), comparing, getDown)
+import Data.Ord (Down(Down), clamp, comparing, getDown)
 
 -- Data.Ord: `compare` plus the class defaults `< <= > >= min max`, on a derived
 -- instance and on a hand-written one. The defaults dispatch through the instance
@@ -17,6 +17,20 @@ data Ver = Ver Int Int
 instance Eq Ver where
   (==) (Ver a b) (Ver c d) = a == c && b == d
   (/=) x y = not (x == y)
+
+-- The Int cases go through variables: a comparison of two literals is folded
+-- before codegen, so only a computed operand reaches the comparison itself.
+lt :: Int -> Int -> Bool
+lt a b = a < b
+
+le :: Int -> Int -> Bool
+le a b = a <= b
+
+gt :: Int -> Int -> Bool
+gt a b = a > b
+
+ge :: Int -> Int -> Bool
+ge a b = a >= b
 
 instance Ord Ver where
   compare (Ver a b) (Ver c d) = case compare a c of
@@ -52,3 +66,27 @@ main = do
   putStrLn (show (Down True > Down False))
   putStrLn (show (succ ((Down 5) :: Down Int)))
   putStrLn (show (fromEnum (Down True)))
+  putStrLn (show (clamp (0, 10) 99 == 10))
+  putStrLn (show (clamp (0, 10) (-1) == 0))
+  -- The concrete instances behind the class defaults: Double, String, Char,
+  -- Int, Ordering and Maybe.
+  putStrLn (show (1.5 < 2.5))
+  putStrLn (show (2.5 < 1.5))
+  putStrLn (show (1.5 <= 1.5))
+  putStrLn (show (2.5 >= 2.5))
+  putStrLn (show (2.5 > 1.5))
+  putStrLn (show ("a" < "b"))
+  putStrLn (show ("b" <= "a"))
+  putStrLn (show ("aa" > "a"))
+  putStrLn (show ('a' < 'b'))
+  putStrLn (show (lt 1 2))
+  putStrLn (show (le 2 2))
+  putStrLn (show (gt 1 2))
+  putStrLn (show (ge 3 2))
+  putStrLn (show (min 2.5 1.5))
+  putStrLn (show (max 2.5 1.5))
+  putStrLn (show (min "b" "a"))
+  putStrLn (show (compare 1 2 < compare 3 4))
+  putStrLn (show (LT < GT))
+  putStrLn (show (min LT GT))
+  putStrLn (show (Just 1 < Just 2))

@@ -65,3 +65,15 @@ main = do
   putStrLn (show (readLitChar "\\&"))
   putStrLn (show (readLitChar "\\x"))
   putStrLn (show (readLitChar "\\0"))
+  putStrLn
+    (show
+      (ord (toUpper 'a')
+      == 65
+        && ord (toLower 'Z')
+        == 122
+        && digitToInt 'f'
+        == 15
+        && digitToInt '7'
+        == 7
+        && ord (chr 66)
+        == 66))

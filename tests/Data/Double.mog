@@ -13,6 +13,9 @@ import Text.Show
 half :: Double -> Double
 half x = x / (1.0 + 1.0)
 
+quarter :: Double -> Double
+quarter x = x * 0.5 + 0.25
+
 zero :: Double
 zero = half 0.0
 
@@ -122,3 +125,11 @@ main = do
   report "log1pexp 50 == 50 + exp -50" (log1pexp 50.0 == 50.0 + exp (negate 50.0))
   report "log1mexp -0.1 ~ -2.3521684610440907" (near (log1mexp (negate 0.1)) (-2.3521684610440907))
   report "log1mexp -1000 ~ 0" (near (log1mexp (negate 1000.0)) 0.0)
+  -- Plain arithmetic and ordering on boxed values, compared rather than
+  -- printed so the test pins the arithmetic, not a backend's float formatter.
+  report "quarter 4.0 == 2.25" (quarter 4.0 == 2.25)
+  report "1.5 + 2.5 == 4.0" (1.5 + 2.5 == 4.0)
+  report "2.0 * 3.0 == 6.0" (2.0 * 3.0 == 6.0)
+  report "10.0 / 4.0 == 2.5" (10.0 / 4.0 == 2.5)
+  putStrLn (show (compare 1.5 2.5))
+  putStrLn (show (2.5 > 1.5))

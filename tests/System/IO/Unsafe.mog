@@ -2,7 +2,7 @@ module Main (main) where
 
 import Prelude
 import Control.Exception (ErrorCall(..), try)
-import System.IO.Unsafe (unsafeFixIO)
+import System.IO.Unsafe (unsafeFixIO, unsafePerformIO)
 
 -- The step returns the function it is defining; the knot is tied when the
 -- action publishes its result, so the recursive calls in the body run later.
@@ -30,6 +30,17 @@ strictOutcome = try (do
   f <- strictAction
   putStrLn (show (f 1)))
 
+-- A pure value carries the action that computes it: unsafePerformIO runs it
+-- where the value is demanded, so its effect lands before the output that
+-- demanded it.
+doubled :: Int -> Int
+doubled n = unsafePerformIO (pure (n + n))
+
+noisy :: Int -> Int
+noisy n = unsafePerformIO (do
+  putStrLn "ran"
+  pure n)
+
 main :: IO ()
 main = do
   f <- factorialIO
@@ -40,3 +51,5 @@ main = do
   case outcome of
     Left (ErrorCall message) -> putStrLn message
     Right _ -> putStrLn "the black hole was not reported"
+  putStrLn (show (doubled 21))
+  putStrLn (show (noisy 7))

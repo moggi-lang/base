@@ -1,12 +1,38 @@
 module Main (main) where
 
+import Control.Exception
 import Control.Monad.Fail
+import System.IO.Error
 
 softFail :: MonadFail m => m Int
 softFail = fail "nope"
+
+-- In IO a failing `fail` is an IOError of type userErrorType, so it is
+-- catchable by `tryIOError`, classifiable by `isUserError`, and survives the
+-- round trip through `SomeException` — it is not a host abort.
+boom :: IO String
+boom = do
+  fail "boom"
+
+tryAny :: IO a -> IO (Either SomeException a)
+tryAny = try
 
 main :: IO ()
 main = do
   putStrLn (show (softFail :: Maybe Int))
   putStrLn (show (softFail :: [Int]))
   putStrLn (show ((fail "nope") :: Maybe Int))
+  r1 <- tryIOError boom
+  putStrLn (case r1 of
+    Left e -> show e
+    Right s -> s)
+  putStrLn (case r1 of
+    Left e -> show (ioeGetErrorType e)
+    Right _ -> "no-error")
+  putStrLn (case r1 of
+    Left e -> show (isUserError e)
+    Right _ -> "no-error")
+  r2 <- tryAny boom
+  putStrLn (case r2 of
+    Left se -> displayException se
+    Right _ -> "no-exception")

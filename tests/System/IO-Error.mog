@@ -1,6 +1,9 @@
 module Main (main) where
 
 import Control.Exception
+import System.Directory (removeFile)
+import System.Environment (lookupEnv)
+import System.IO (ReadMode, hClose, openFile)
 import System.IO.Error
 
 -- System.IO.Error: the IOError record's accessors and setters, and the two
@@ -41,6 +44,46 @@ report label action = do
     Left e -> label <> ": " <> showParts e
     Right _ -> label <> ": no error")
 
+scratchDir :: IO FilePath
+scratchDir = do
+  tmp <- lookupEnv "TMPDIR"
+  win <- lookupEnv "TEMP"
+  pure (case tmp of
+    Just d -> d
+    Nothing -> case win of
+      Just d -> d
+      Nothing -> "/tmp")
+
+scratchPath :: String -> IO FilePath
+scratchPath name = do
+  dir <- scratchDir
+  pure (dir <> "/" <> name)
+
+-- A failed `openFile` reports the error type for what is at the path: a path
+-- whose parent does not exist, a directory, and a readable file.
+openType :: FilePath -> IO String
+openType path = do
+  r <- tryIOError (openFile path ReadMode)
+  case r of
+    Left e -> pure (show (ioeGetErrorType e))
+    Right handle -> do
+      hClose handle
+      pure "opened"
+
+reportOpenTypes :: IO ()
+reportOpenTypes = do
+  missingDir <- scratchPath "moggi-open-error-no-such-dir"
+  filePath <- scratchPath "moggi-open-error-file.txt"
+  tempDir <- scratchDir
+  missing <- openType (missingDir <> "/file.txt")
+  directory <- openType tempDir
+  writeFile filePath "ok"
+  file <- openType filePath
+  putStrLn ("missing   " <> missing)
+  putStrLn ("directory " <> directory)
+  putStrLn ("file      " <> file)
+  removeFile filePath
+
 main :: IO ()
 main = do
   putStrLn ("description: " <> ioeGetErrorString sample)
@@ -59,3 +102,4 @@ main = do
   putStrLn
     ("location of userError: "
       <> ioeGetLocation (annotateIOError (userError "boom") "ctx" Nothing (Just "f.txt")))
+  reportOpenTypes

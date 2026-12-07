@@ -1,0 +1,143 @@
+module Main (main) where
+
+import Data.Char (Char)
+import Data.Maybe (Maybe(..))
+import Data.Proxy (Proxy(..))
+import Data.String (String)
+import Data.Type.Coercion (Coercion(..), TestCoercion(..))
+import Data.Type.Equality ((:~:)(..), TestEquality(..))
+import Moggi.TypeLits
+import Text.Show (Show(..))
+
+-- `AppendSymbol`, `ConsSymbol`, `CharToNat` and `NatToChar` are the compiler's,
+-- so a `Symbol` or `Char` index written as a computation is the same type as
+-- the literal it reduces to. No `KnownSymbol`, `KnownChar` or `KnownNat`
+-- instance is declared: the compiler synthesizes one per literal.
+data Label (s :: Symbol) = Label
+
+data Tag (c :: Char) = Tag
+
+appended :: Label (AppendSymbol "host" "port")
+appended = Label
+
+appendedMatches :: Label "hostport" -> String
+appendedMatches _ = "AppendSymbol \"host\" \"port\""
+
+consed :: Label (ConsSymbol 'a' "bc")
+consed = Label
+
+consedMatches :: Label "abc" -> String
+consedMatches _ = "ConsSymbol 'a' \"bc\""
+
+fromNat :: Tag (NatToChar 97)
+fromNat = Tag
+
+fromNatMatches :: Tag 'a' -> String
+fromNatMatches _ = "NatToChar 97"
+
+toNat :: SNat (CharToNat 'a')
+toNat = SNat
+
+toNatMatches :: SNat 97 -> String
+toNatMatches _ = "CharToNat 'a'"
+
+-- The readers: a class gives the value of the literal, a singleton carries one,
+-- and an existential hides one that is only known at run time.
+host :: String
+host = symbolVal (Proxy :: Proxy "host")
+
+letter :: String
+letter = case charVal (Proxy :: Proxy 'a') of
+  'a' -> "a"
+  _ -> "other"
+
+hiddenSymbol :: String
+hiddenSymbol = case someSymbolVal "prefix" of
+  SomeSymbol p -> symbolVal p
+
+hiddenChar :: String
+hiddenChar = case someCharVal 'b' of
+  SomeChar p -> case charVal p of
+    'b' -> "b"
+    _ -> "other"
+
+sameSymbolName :: String
+sameSymbolName = case sameSymbol (Proxy :: Proxy "host") (Proxy :: Proxy "host") of
+  Just Refl -> "same"
+  Nothing -> "different"
+
+sameCharName :: String
+sameCharName = case sameChar (Proxy :: Proxy 'a') (Proxy :: Proxy 'a') of
+  Just Refl -> "same"
+  Nothing -> "different"
+
+order :: String
+order = case cmpSymbol (Proxy :: Proxy "host") (Proxy :: Proxy "port") of
+  LTI -> "host first"
+  _ -> "port first"
+
+charOrder :: String
+charOrder = case cmpChar (Proxy :: Proxy 'b') (Proxy :: Proxy 'a') of
+  LTI -> "b first"
+  _ -> "a first"
+
+recovered :: String
+recovered = withSomeSSymbol "prefix" (\ss -> withKnownSymbol ss (readBack ss))
+
+readBack :: forall s. KnownSymbol s => SSymbol s -> String
+readBack _ = symbolVal (Proxy :: Proxy s)
+
+-- Matching a singleton brings its class into scope, as `base`'s provided context
+-- does, so these bodies read the literal back with no `withKnown…`.
+matchSymbol :: forall s. SSymbol s -> String
+matchSymbol ss = case ss of
+  SSymbol -> symbolVal (Proxy :: Proxy s)
+
+matchChar :: forall c. SChar c -> Char
+matchChar sc = case sc of
+  SChar -> charVal (Proxy :: Proxy c)
+
+-- `TestEquality` and `TestCoercion` at kind `Symbol` and `Char`.
+sameSingletonSymbol :: String
+sameSingletonSymbol = case testEquality (symbolSing :: SSymbol "host") (symbolSing :: SSymbol "host") of
+  Just Refl -> "same"
+  Nothing -> "different"
+
+coercibleSingletonSymbol :: String
+coercibleSingletonSymbol = case testCoercion (symbolSing :: SSymbol "host") (symbolSing :: SSymbol "host") of
+  Just Coercion -> "same"
+  Nothing -> "different"
+
+sameSingletonChar :: String
+sameSingletonChar = case testEquality (charSing :: SChar 'a') (charSing :: SChar 'a') of
+  Just Refl -> "same"
+  Nothing -> "different"
+
+coercibleSingletonChar :: String
+coercibleSingletonChar = case testCoercion (charSing :: SChar 'a') (charSing :: SChar 'a') of
+  Just Coercion -> "same"
+  Nothing -> "different"
+
+main :: IO ()
+main = do
+  putStrLn (appendedMatches appended)
+  putStrLn (consedMatches consed)
+  putStrLn (fromNatMatches fromNat)
+  putStrLn (toNatMatches toNat)
+  putStrLn host
+  putStrLn letter
+  putStrLn hiddenSymbol
+  putStrLn hiddenChar
+  putStrLn sameSymbolName
+  putStrLn sameCharName
+  putStrLn order
+  putStrLn charOrder
+  putStrLn recovered
+  putStrLn (matchSymbol (symbolSing :: SSymbol "port"))
+  putStrLn (case matchChar (charSing :: SChar 'z') of
+    'z' -> "z"
+    _ -> "other")
+  putStrLn sameSingletonSymbol
+  putStrLn coercibleSingletonSymbol
+  putStrLn sameSingletonChar
+  putStrLn coercibleSingletonChar

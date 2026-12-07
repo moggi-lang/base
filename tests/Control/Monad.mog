@@ -1,0 +1,83 @@
+module Main (main) where
+
+import Control.Applicative (optional)
+import Control.Monad (join, replicateM, (>=>))
+
+-- Control.Monad: `join` flattens one layer of the list monad, `(=<<)` is the
+-- flipped bind, and `(>=>)` is Kleisli composition — the second function runs on
+-- every result of the first. `<*>` and `liftA2` are checked here too: a list of
+-- functions applied to a list of arguments follows the list Applicative's
+-- cartesian order, on every backend.
+addI :: Int -> Int -> Int
+addI a b = a + b
+
+addOne :: Int -> Int
+addOne x = x + 1
+
+timesTwo :: Int -> Int
+timesTwo x = x * 2
+
+joinDemo :: [Int]
+joinDemo = join [[1, 2], [3]]
+
+bindLeftDemo :: [Int]
+bindLeftDemo = (\x -> [x, x * 10]) =<< [1, 2]
+
+apList :: Applicative f => f (a -> b) -> f a -> f b
+apList fs xs = fs <*> xs
+
+liftA2Demo :: [Int]
+liftA2Demo = apList (map addI [1, 2]) [10, 20]
+
+apDemo :: [Int]
+apDemo = apList [addOne, timesTwo] [10, 20]
+
+kleisliF :: Int -> [Int]
+kleisliF x = [x, x + 1]
+
+kleisliG :: Int -> [Int]
+kleisliG y = [y * 10]
+
+kleisliDemo :: [Int]
+kleisliDemo = (kleisliF >=> kleisliG) 1
+
+-- Applicative and Monad methods on `Maybe` dispatch through the instance like
+-- any other method: `optional`/`replicateM` keep the shape, and `(*>)`, `(<*)`
+-- and `(>>)` keep only one side.
+optionalDemo :: Bool
+optionalDemo = case optional (Just (1 :: Int)) of
+  Just (Just 1) -> True
+  _ -> False
+
+optionalEmptyDemo :: Bool
+optionalEmptyDemo = case optional (Nothing :: Maybe Int) of
+  Just Nothing -> True
+  _ -> False
+
+replicateMDemo :: Bool
+replicateMDemo = case replicateM 3 (Just (1 :: Int)) of
+  Just xs -> xs == [1, 1, 1]
+  Nothing -> False
+
+thenDemo :: Bool
+thenDemo = (Just (1 :: Int) *> Just 2) == Just 2
+
+firstDemo :: Bool
+firstDemo = (Just (1 :: Int) <* Just 2) == Just 1
+
+bindDiscardDemo :: Bool
+bindDiscardDemo = (Just (1 :: Int) >> Just 2) == Just 2
+
+main :: IO ()
+main = do
+  putStrLn (show (joinDemo == [1, 2, 3]))
+  putStrLn (show (bindLeftDemo == [1, 10, 2, 20]))
+  putStrLn (show (liftA2Demo == [11, 21, 12, 22]))
+  putStrLn (show (apDemo == [11, 21, 20, 40]))
+  putStrLn (show (kleisliDemo == [10, 20]))
+  putStrLn (show optionalDemo)
+  putStrLn (show optionalEmptyDemo)
+  putStrLn (show replicateMDemo)
+  putStrLn (show thenDemo)
+  putStrLn (show firstDemo)
+  putStrLn (show bindDiscardDemo)

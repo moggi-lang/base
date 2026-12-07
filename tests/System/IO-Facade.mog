@@ -1,0 +1,95 @@
+module Main (main) where
+
+import Data.Char (ord)
+import System.Environment (lookupEnv)
+import System.IO
+import Text.Read
+
+-- System.IO: the whole-file facade, the handle API underneath it, and the
+-- console reads over `stdin`. `hGetContents` returns the file's bytes
+-- unchanged, and `hGetLine` strips the line ending and answers `Nothing` past
+-- the end instead of failing. On `stdin`, `getChar`/`putChar` move one
+-- character at a time, `getLine` takes the rest of the current line, `readLn`
+-- is `getLine` followed by `readIO`, and `getContents` reads whatever is left
+-- in one go, which `interact` then writes back through a function.
+scratchPath :: String -> IO FilePath
+scratchPath name = do
+  tmp <- lookupEnv "TMPDIR"
+  win <- lookupEnv "TEMP"
+  let dir =
+        case tmp of
+          Just d -> d
+          Nothing -> case win of
+            Just d -> d
+            Nothing -> "/tmp"
+  pure (dir <> "/" <> name)
+
+writeScratch :: String -> String -> IO FilePath
+writeScratch name contents = do
+  path <- scratchPath name
+  _ <- writeFile path contents
+  pure path
+
+wholeFile :: IO ()
+wholeFile = do
+  path <- writeScratch "moggi-io-facade-test.txt" "facade-ok"
+  content <- readFile path
+  putStrLn content
+
+handleContents :: String -> IO ()
+handleContents text = do
+  path <- writeScratch "moggi-io-facade-contents.txt" text
+  handle <- openFile path ReadMode
+  contents <- hGetContents handle
+  hClose handle
+  putStrLn (show contents)
+
+handleLines :: String -> IO ()
+handleLines text = do
+  path <- writeScratch "moggi-io-facade-lines.txt" text
+  handle <- openFile path ReadMode
+  first <- hGetLine handle
+  second <- hGetLine handle
+  third <- hGetLine handle
+  hClose handle
+  putStrLn (show first)
+  putStrLn (show second)
+  putStrLn (show third)
+
+-- ---- console reads over the `.stdin` script ----
+-- The script is read left to right, so each entry point starts where the
+-- previous one stopped: after the two characters and the line, `readLn` takes
+-- the next line, and `getContents` takes the remainder.
+data Colour = Red | Green
+  deriving (Show)
+
+instance Read Colour where
+  read s = case s of
+    "red" -> Red
+    _ -> Green
+
+consoleReads :: IO ()
+consoleReads = do
+  a <- getChar
+  b <- getChar
+  putChar b
+  putChar a
+  putStrLn ""
+  putStrLn ("codes: " <> show (ord a) <> " " <> show (ord b))
+  line <- getLine
+  putStrLn ("line: " <> line)
+  colour <- readLn :: IO Colour
+  putStrLn ("colour: " <> show colour)
+  same <- (readIO "red") :: IO Colour
+  putStrLn ("read: " <> show same)
+  more <- getContents
+  putStrLn (show more)
+  interact (\s -> "[" <> s <> "]")
+  putStrLn ""
+
+main :: IO ()
+main = do
+  wholeFile
+  handleContents "alpha\nbeta"
+  handleLines "alpha\nbeta\n"
+  consoleReads
