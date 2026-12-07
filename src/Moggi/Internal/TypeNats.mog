@@ -1,6 +1,10 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 
--- | The singleton and the class behind "Moggi.TypeNats", kept in their own module
+-- | Module      :  Moggi.Internal.TypeNats
+-- Stability   :  experimental
+-- Portability :  non-portable
+--
+-- The singleton and the class behind "Moggi.TypeNats", kept in their own module
 -- so that the public list is @base@'s. @base@ does the same: its class lives in
 -- @GHC.Internal.TypeNats@.
 --

@@ -90,15 +90,21 @@ import Moggi.IO.Exception (IOException, ioError)
 throwIO :: (HasCallStack, Exception e) => e -> IO a
 throwIO e = exceptionThrowIo# (toException e)
 
--- | Throw an exception in a thread. Only the calling thread is supported:
--- the machine has no way to deliver an exception into another host thread, so
--- a foreign target fails with 'ErrorCall' rather than being silently ignored.
+-- | Throw an exception in a thread.
+--
+-- Throwing at the calling thread is an ordinary throw. Throwing at another
+-- thread signals the gate it publishes while it waits for a transaction to
+-- retry, so a thread parked inside 'Control.Monad.STM.atomically' wakes and
+-- raises the exception instead of waiting for a commit that may never come.
+-- Compiled code has no other safe point at which a host thread could be
+-- interrupted, so a target that is not waiting in a transaction never sees the
+-- exception: the signal is dropped rather than queued.
 throwTo :: Exception e => ThreadId -> e -> IO ()
 throwTo (ThreadId target) e = do
   self <- myThreadId#
   case target == self of
     True -> throwIO e
-    False -> throwIO (ErrorCall "throwTo to another thread is not supported by the Moggi runtime")
+    False -> threadSignal# target (Just (toException e))
 
 -- Handler is a named top-level so catch does not rely on IO-returning lambdas.
 mkCatchHandler :: Exception e => (e -> IO a) -> SomeException -> IO a

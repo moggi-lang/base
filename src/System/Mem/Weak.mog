@@ -18,6 +18,10 @@
 -- exception thrown by a finalizer is caught and passed to the global handler
 -- installed with 'setFinalizerExceptionHandler'; an exception from that handler
 -- is ignored.
+--
+-- On PHP a key has to be a host object to be collectable, and a Moggi value is
+-- an array or a scalar, so a key is never collected there: 'deRefWeak' always
+-- answers and no finalizer runs. The JVM and .NET collect keys as usual.
 module System.Mem.Weak
   ( Weak
   , mkWeak

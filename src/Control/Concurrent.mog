@@ -7,14 +7,15 @@
 -- @ext-parallel@ runtime. A thread is therefore not cheaper than a host
 -- thread, and a foreign call blocks only the thread that makes it.
 --
--- The export list is @base@'s. The descriptor and STM waiters are present with
--- their exact signatures, but the runtime has no descriptor readiness and no
--- STM, so calling one reports that explicitly. Asynchronous
--- delivery to another thread ('throwTo', 'killThread') is limited to the
--- calling thread, because compiled code has no safe point at which a host
--- thread could be interrupted. The masked and capability names are exact,
--- because this machine either has no asynchronous exceptions to mask or
--- models every thread as an OS thread.
+-- The export list is @base@'s. Transactions live in the @stm@ package
+-- ("Control.Concurrent.STM"), built on @Moggi.Internal.Conc.Sync@; the STM
+-- waiters here are present with their exact signatures, but the runtime has no
+-- descriptor readiness to wait for, so calling one reports that explicitly.
+-- Asynchronous delivery to another thread ('throwTo', 'killThread') reaches a
+-- thread that is waiting inside 'Control.Monad.STM.atomically', which is the
+-- one place compiled code parks with a gate another thread can signal. The
+-- masked and capability names are exact, because this machine either has no
+-- asynchronous exceptions to mask or models every thread as an OS thread.
 module Control.Concurrent
   ( -- * Concurrent Moggi
     -- $conc_intro
@@ -69,6 +70,7 @@ import Control.Exception
   , ErrorCall(..)
   , Exception
   , SomeException
+  , catch
   , throwIO
   , throwTo
   , try
@@ -98,10 +100,27 @@ myThreadId = do
 --
 -- The new thread is a host thread, so exceptions in it are reported where they
 -- happen and never rethrown in the parent. The parent does not wait for it.
+--
+-- The new thread has an exception handler that discards 'ThreadKilled', as
+-- @base@ does: a kill is how 'killThread' ends a thread, so an uncaught
+-- 'ThreadKilled' is not a failure to report. Every other exception reaches the
+-- uncaught-exception handler.
 forkIO :: IO () -> IO ThreadId
 forkIO action = do
-  id <- forkIO# action
+  id <- forkIO# (runChild action)
   pure (ThreadId id)
+
+-- | Run a forked action under the child's exception handler.
+--
+-- Rethrowing everything except 'ThreadKilled' leaves the host's uncaught
+-- report exactly as it would be without the handler.
+runChild :: IO () -> IO ()
+runChild action = catch action handleChildException
+
+handleChildException :: SomeException -> IO ()
+handleChildException se = case (fromException se) :: Maybe AsyncException of
+  Just ThreadKilled -> pure ()
+  _ -> throwIO se
 
 -- | Start a thread and run a function when it finishes, with either the value
 -- it returned or the exception it threw.
@@ -126,9 +145,10 @@ forkIOWithUnmask action = do
   forked <- pure (action id)
   forkIO forked
 
--- | Stop a thread. The runtime cannot deliver an exception into another host
--- thread, so a foreign target fails with 'ErrorCall' rather than being
--- silently ignored.
+-- | Stop a thread by throwing 'ThreadKilled' at it. A thread parked in
+-- 'Control.Monad.STM.atomically' wakes and raises it; any other target keeps
+-- running, because a host thread has no other safe point at which compiled
+-- code could be interrupted.
 killThread :: ThreadId -> IO ()
 killThread target = throwTo target ThreadKilled
 
@@ -173,11 +193,13 @@ threadWaitRead _ = unsupported "threadWaitRead"
 threadWaitWrite :: Fd -> IO ()
 threadWaitWrite _ = unsupported "threadWaitWrite"
 
--- | The STM variant of 'threadWaitRead'. There is no STM runtime.
+-- | The STM variant of 'threadWaitRead'. Transactions exist, but there is no
+-- descriptor readiness to express as a transaction, so this reports that the
+-- wait is unsupported.
 threadWaitReadSTM :: Fd -> IO (STM (), IO ())
 threadWaitReadSTM _ = unsupported "threadWaitReadSTM"
 
--- | The STM variant of 'threadWaitWrite'. There is no STM runtime.
+-- | The STM variant of 'threadWaitWrite'; see 'threadWaitReadSTM'.
 threadWaitWriteSTM :: Fd -> IO (STM (), IO ())
 threadWaitWriteSTM _ = unsupported "threadWaitWriteSTM"
 

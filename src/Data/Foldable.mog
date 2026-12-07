@@ -160,13 +160,29 @@ minimumBy cmp t = case toList t of
 
 -- List append, spelled with the cons operator: `++` and the primitive behind
 -- it belong to Data.List, which imports this module, so neither is in reach.
+--
+-- The obvious `x : appendList rest ys` is not tail recursive, and a strict
+-- backend keeps one frame per element of the first list. Reverse that list
+-- onto an accumulator, then cons it back in front of the second: both passes
+-- are loops, so neither list's length reaches the stack.
 appendList :: [a] -> [a] -> [a]
-appendList xs ys = case xs of
-  [] -> ys
-  x : rest -> x : appendList rest ys
+appendList xs ys = consOnto (reverseOnto [] xs) ys
+  where
+    reverseOnto acc remaining = case remaining of
+      [] -> acc
+      x : rest -> reverseOnto (x : acc) rest
+    consOnto remaining acc = case remaining of
+      [] -> acc
+      x : rest -> consOnto rest (x : acc)
 
+-- Fold the chunks left-to-right, appending each reversed chunk to the
+-- reversed result, then reverse once. A right fold over the chunks would keep
+-- one frame per chunk on a strict backend.
 concat :: Foldable t => t [a] -> [a]
-concat t = foldr appendList [] t
+concat t = reverseOnto [] (foldl step [] t)
+  where
+    step acc chunk = appendList (reverseOnto [] chunk) acc
+    reverseOnto acc xs = foldl (\ys x -> x : ys) acc xs
 
 concatMap :: Foldable t => (a -> [b]) -> t a -> [b]
 concatMap f t = foldr (\x ys -> appendList (f x) ys) [] t

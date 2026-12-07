@@ -1,6 +1,10 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 
--- | The singletons behind "Moggi.TypeLits", kept apart from it because the
+-- | Module      :  Moggi.Internal.TypeLits
+-- Stability   :  experimental
+-- Portability :  non-portable
+--
+-- The singletons behind "Moggi.TypeLits", kept apart from it because the
 -- generic-metadata classes of "Moggi.Generics" are the same @KnownSymbol@ and
 -- must not be declared twice: the module a program imports decides where the
 -- class comes from, and there is only one.

@@ -316,14 +316,30 @@ wordQuotChecked a b = case intEq# b 0 of
   True -> wordQuotZeroError
   _ -> intDiv# a b
 
+-- A @Word@ is unsigned, so its quotient, remainder and conversion to
+-- 'Integer' take the unsigned 64-bit primitives. Through the signed
+-- @intDiv#@/@intToInteger#@ pair the narrow widths above can use, bit 63 is a
+-- sign bit: @'maxBound' `div` 2@ came out as 0 and @'toInteger' 'maxBound'@ as
+-- -1. @word64FromInt#@ and @word64ToInt#@ are the same 64-bit host
+-- representation, so they only change the type here.
+word64QuotChecked :: Int -> Int -> Int
+word64QuotChecked a b = case word64Compare# (word64FromInt# b) word64Zero of
+  EQ -> wordQuotZeroError
+  _ -> word64ToInt# (word64Quot# (word64FromInt# a) (word64FromInt# b))
+
+word64RemChecked :: Int -> Int -> Int
+word64RemChecked a b = case word64Compare# (word64FromInt# b) word64Zero of
+  EQ -> wordQuotZeroError
+  _ -> word64ToInt# (word64Rem# (word64FromInt# a) (word64FromInt# b))
+
 instance Integral Word where
-  quot a b = wordFromInt# (wordQuotChecked (wordToInt# a) (wordToInt# b))
-  rem a b = wordFromInt# (intSub# (wordToInt# a) (intMul# (wordToInt# (quot a b)) (wordToInt# b)))
+  quot a b = wordFromInt# (word64QuotChecked (wordToInt# a) (wordToInt# b))
+  rem a b = wordFromInt# (word64RemChecked (wordToInt# a) (wordToInt# b))
   quotRem a b = (quot a b, rem a b)
   div = quot
   mod = rem
   divMod = quotRem
-  toInteger n = intToInteger# (wordToInt# n)
+  toInteger n = word64ToInteger# (word64FromInt# (wordToInt# n))
 
 instance Integral Word8 where
   quot a b = word8FromInt# (wordQuotChecked (word8ToInt# a) (word8ToInt# b))

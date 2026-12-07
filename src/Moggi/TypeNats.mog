@@ -1,6 +1,13 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 
--- | Type-level natural numbers.
+--
+-- Module      :  Moggi.TypeNats
+-- License     :  BSD-style (see the LICENSE file in the distribution)
+--
+-- Stability   :  experimental
+-- Portability :  non-portable
+--
+-- Type-level natural numbers.
 --
 -- A number written in a type, such as the @5@ of @Buffer 5@, is a /type/ of kind
 -- `Nat`. This module links those types to the values they stand for: `KnownNat`

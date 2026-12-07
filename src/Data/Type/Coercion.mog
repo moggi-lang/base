@@ -26,6 +26,7 @@ import Data.Bounded (Bounded(..))
 import Data.Coerce (Coercible, coerce)
 import Data.Enum (Enum(..))
 import Data.Eq
+import Data.Kind (Type)
 import Data.Maybe (Maybe(..))
 import Data.Ord
 import Data.Type.Equality ((:~:)(..), (:~~:)(..))
@@ -41,7 +42,7 @@ import Text.Show
 -- the @Coercible a b@ instance, and then use 'coerce' to apply it.
 --
 -- @since base-4.7.0.0
-data Coercion a b where
+data Coercion (a :: k) (b :: k) where
   Coercion :: Coercible a b => Coercion a b
 
 -- with credit to Conal Elliott for 'ty', Erik Hesselink & Martijn van

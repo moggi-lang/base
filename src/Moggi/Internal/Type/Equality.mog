@@ -12,6 +12,7 @@ module Moggi.Internal.Type.Equality
   , TestEquality(..)
   ) where
 
+import Data.Kind (Type)
 import Data.Maybe (Maybe(..))
 
 -- | Propositional equality.
@@ -23,6 +24,10 @@ data (:~~:) (a :: k1) (b :: k2) where
   HRefl :: a :~~: a
 
 -- | Types whose terms can decide equality of their type arguments.
+--
+-- The parameter ranges over a type constructor of any result kind, as it does
+-- in @base@: `SNat :: Nat -> Type`, `SSymbol :: Symbol -> Type` and
+-- `TypeRep :: Type -> Type` all have an instance.
 class TestEquality (f :: k -> Type) where
   testEquality :: f a -> f b -> Maybe (a :~: b)
 

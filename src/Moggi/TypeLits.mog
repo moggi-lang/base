@@ -1,6 +1,13 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 
--- | Type-level literals: numbers (`Nat`), strings (`Symbol`) and characters
+--
+-- Module      :  Moggi.TypeLits
+-- License     :  BSD-style (see the LICENSE file in the distribution)
+--
+-- Stability   :  experimental
+-- Portability :  non-portable
+--
+-- Type-level literals: numbers (`Nat`), strings (`Symbol`) and characters
 -- (`Char`), with the classes that read them back as values and the type
 -- functions that compute with them.
 --

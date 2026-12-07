@@ -1,8 +1,799 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 
--- | The names @base@'s concurrency API mentions but does not export.
-module Moggi.Internal.Conc.Sync (STM) where
+-- | The transaction machinery @base@ keeps for the @stm@ package: transactional
+-- variables, the 'STM' monad and the attempt that interprets it.
+--
+-- A transaction is optimistic. An attempt reads committed cells without taking
+-- any lock, records the version each variable had when it was read, records a
+-- write against the version it saw -- including a write to a variable it never
+-- read -- and collects the values without applying them, one entry per
+-- variable. Committing happens
+-- under @stmLock#@/@stmUnlock#@ and does exactly two things: re-validate every
+-- recorded version, then apply the writes and bump their variables' versions.
+-- A write-only attempt therefore re-runs when another thread commits its
+-- variable between the write and the commit, instead of applying its write over
+-- a state it never saw.
+-- A transaction that lost a race drops its log and runs again, so only the
+-- commit section serializes. That section runs no user code, and a thread that
+-- dies inside its own transaction holds nothing: @stmEnter#@/@stmLeave#@ are a
+-- per-thread nesting depth, not a lock.
+--
+-- A transaction that 'retry's registers its gate on every variable it touched,
+-- reads and writes alike, including the writes of a branch that retried: a
+-- write-only attempt has no read to wait on, and GHC parks it on the version its
+-- write was recorded against, so a commit of that variable re-runs it. The
+-- branch that retried keeps its write entries for that purpose -- GHC's trec
+-- keeps the entry an aborted branch leaves behind -- so when both branches of an
+-- 'orElse' retry, the wait set covers every variable either of them touched, not
+-- only the reads kept for validation. An attempt that recorded no version at all
+-- has nothing to watch and is reported as blocked indefinitely. A commit wakes
+-- only the waiters whose recorded version it made stale, in registration order,
+-- so a waiter whose variables the commit left alone stays parked and the first
+-- thread to wait is the first woken. A wait that ends takes its gate back out
+-- of every list it registered on: the commit that woke it cleared only the lists
+-- of the variables it wrote, so an ordinary wake would leave the gate behind on
+-- the others, and a transaction cancelled while parked would leave it on all of
+-- them. Nothing else removes a gate before that variable's next commit walks it.
+--
+-- Reads are never rolled back. A branch that retried, a caught exception and
+-- an escaping exception all keep the reads they made, because what they saw
+-- decided what ran next. A commit therefore validates every read, and an
+-- exception is validated before it is raised: if a concurrent commit has made
+-- one of those reads stale since, the transaction runs again instead of
+-- reaching the caller with an answer -- or an exception -- from a view that
+-- never existed atomically.
+--
+-- Allocation is not transactional: a variable created inside an attempt exists
+-- afterwards whether or not the attempt commits, which is what
+-- @Control.Concurrent.STM.TVar.newTVar@ is specified to do.
+module Moggi.Internal.Conc.Sync
+  ( STM
+  , atomically
+  , retry
+  , orElse
+  , catchSTM
+  , throwSTM
+  , mfixSTM
+  , TVar
+  , newTVar
+  , newTVarIO
+  , readTVar
+  , readTVarIO
+  , writeTVar
+  , unsafeIOToSTM
+  , waiterCount
+  ) where
 
--- | Placeholder for the STM transaction type. Moggi has no STM runtime; the
--- type exists so descriptor-wait signatures keep @base@'s shape.
-data STM a = STM
+import Control.Applicative (pure)
+import Control.Concurrent.MVar (MVar)
+import Control.Monad (Monad(..))
+import Data.Functor (Functor(..))
+import Data.Bool (Bool(..))
+import Data.Eq (Eq(..))
+import Data.Int (Int)
+import Data.List (length, reverse)
+import Data.Maybe (Maybe(..))
+import Data.Monoid (Monoid(..))
+import Data.Semigroup (Semigroup(..))
+import Data.Either (Either(..))
+import Data.Num ((+))
+import Data.Ord ((>))
+import Moggi.Exception.Type
+  ( BlockedIndefinitelyOnSTM(..)
+  , Exception(..)
+  , NestedAtomically(..)
+  , SomeException
+  )
+import Moggi.Internal.Base
+import Moggi.Internal.IO
+import Moggi.Internal.Prim
+import System.IO (IO)
+
+-- | A waiter parked on one variable: the version the attempt recorded for it,
+-- and the gate its thread blocks on. A gate receives @Nothing@ for an ordinary
+-- wake-up and @Just exception@ when another thread signals the blocked
+-- transaction.
+data Waiter = Waiter Int (MVar (Maybe SomeException))
+
+-- | The committed state of a variable: its version, its value and the waiters
+-- registered against the version they recorded for it, newest first.
+data TVarCell a = TVarCell Int a [Waiter]
+
+-- | A transactional variable. The cell lives in an @MVar@, so the value and the
+-- version are read and replaced together, and a reader never needs a lock.
+newtype TVar a = TVar (MVar (TVarCell a))
+
+-- | Two handles are the same cell: identity only, nothing is read through
+-- them, so the two views may differ in element type.
+sameCell :: MVar (TVarCell a) -> MVar (TVarCell b) -> Bool
+sameCell left right =
+  sameMVar# ((unsafeCoerce# left) :: MVar Int) ((unsafeCoerce# right) :: MVar Int)
+
+-- | Two transactional variables are equal when they are the same cell.
+instance Eq (TVar a) where
+  (==) left right = case left of
+    TVar leftCell -> case right of
+      TVar rightCell -> sameCell leftCell rightCell
+
+-- | One recorded read: the variable, the version the attempt saw and the
+-- value it saw.
+data ReadEntry where
+  ReadEntry :: TVar b -> Int -> b -> ReadEntry
+
+-- | One recorded write: the variable, the version it had when the attempt
+-- recorded the write, and the value to apply at commit. The version is what the
+-- commit validates: a write is applied only to the state it was made against,
+-- even when the attempt never read the variable. The log holds one entry per
+-- variable, as GHC's trec does, so a repeated write keeps the latest value and
+-- the first version, and the commit applies the variable once.
+data WriteEntry where
+  WriteEntry :: TVar b -> Int -> b -> WriteEntry
+
+-- | An attempt's bookkeeping. Every list holds its most recent entry first; a
+-- bind threads the log through all of it instead of joining lists, so the cost
+-- of a transaction is linear in the operations it performs. Each write list
+-- holds one entry per variable, so its length is the number of variables
+-- involved, not the number of writes the attempt made. A variable can still be
+-- in both lists: a branch abandons a write and the transaction then writes the
+-- variable itself, and the two entries are validated separately because the
+-- versions they carry can differ.
+--
+-- The third list holds the versions a branch wrote and then abandoned by
+-- retrying, or by throwing into a handler. Those writes are never applied and
+-- never replayed by a later read -- they were rolled back -- but their versions
+-- are still validated by the commit and by the exception path, and a retry
+-- watches them: GHC's trec keeps the entry an aborted branch leaves behind, so a
+-- commit of a variable such a branch wrote wakes the whole transaction even when
+-- the branch never read it, and makes an attempt that commits or throws re-run
+-- rather than decide from a state the branch has already seen move on.
+data StmLog = StmLog [ReadEntry] [WriteEntry] [WriteEntry]
+
+-- | How an attempt ended: with a value and a log to commit, with a retry and
+-- the reads that must be watched, or with an exception and the log whose reads
+-- must be re-validated before the exception is raised (its writes are never
+-- applied).
+data StmAttempt a = StmDone a StmLog | StmRetried StmLog | StmThrew SomeException StmLog
+
+-- | A transaction. The constructors are the actions a transaction can be built
+-- from; 'atomically' is the only interpreter.
+data STM a where
+  StmPure :: a -> STM a
+  StmBind :: STM b -> (b -> STM a) -> STM a
+  StmRead :: TVar b -> (b -> STM a) -> STM a
+  StmWrite :: TVar b -> b -> STM a -> STM a
+  StmNew :: b -> (TVar b -> STM a) -> STM a
+  StmUnsafeIo :: IO b -> (b -> STM a) -> STM a
+  StmRetry :: STM a
+  StmThrow :: SomeException -> STM a
+  StmCatch :: STM a -> (SomeException -> STM a) -> STM a
+  StmOrElse :: STM a -> STM a -> STM a
+  StmFix :: (a -> STM a) -> STM a
+
+instance Functor STM where
+  map f action = action >>= (\value -> pure (f value))
+
+instance Applicative STM where
+  pure value = StmPure value
+  (<*>) mf mx = mf >>= (\f -> mx >>= (\x -> pure (f x)))
+
+instance Monad STM where
+  (>>=) = StmBind
+
+instance Semigroup a => Semigroup (STM a) where
+  (<>) left right = do
+    first <- left
+    second <- right
+    pure (first <> second)
+
+instance Monoid a => Monoid (STM a) where
+  mempty = pure mempty
+
+-- | Read a variable inside a transaction.
+readTVar :: TVar a -> STM a
+readTVar variable = StmRead variable (\value -> StmPure value)
+
+-- | Write a variable inside a transaction. The write is collected, not
+-- applied, until the attempt commits.
+writeTVar :: TVar a -> a -> STM ()
+writeTVar variable value = StmWrite variable value (StmPure ())
+
+-- | Create a variable inside a transaction.
+newTVar :: a -> STM (TVar a)
+newTVar value = StmNew value (\variable -> StmPure variable)
+
+-- | Create a variable outside a transaction.
+newTVarIO :: a -> IO (TVar a)
+newTVarIO value = do
+  cell <- newMVar# (TVarCell 0 value [])
+  pure (TVar cell)
+
+-- | Read the committed value of a variable without a transaction. This is a
+-- snapshot: it takes no lock, and it cannot see writes an attempt has not
+-- committed.
+readTVarIO :: TVar a -> IO a
+readTVarIO variable = do
+  cell <- readCell variable
+  case cell of
+    TVarCell _ value _ -> pure value
+
+-- | Build the node that defers an effect to the attempt.
+--
+-- Kept apart from 'unsafeIOToSTM' so that declaration can be the thin binding
+-- over @unsafePerformIO#@ that the surface rule recognises as a place where an
+-- @IO@ value may be named: building a node performs nothing, and the action it
+-- carries runs only when an attempt reaches it.
+liftAction :: IO a -> IO (STM a)
+liftAction action = pure (StmUnsafeIo action (\value -> StmPure value))
+
+-- | Run an 'IO' action inside a transaction.
+--
+-- The action happens when the attempt reaches it, once per attempt: a retry
+-- runs it again, and only the write set is rolled back. The action cannot see
+-- the transaction's uncommitted writes through 'readTVarIO', because they are
+-- not committed yet.
+unsafeIOToSTM :: IO a -> STM a
+unsafeIOToSTM action = unsafePerformIO# (liftAction action)
+
+-- | Abandon the attempt and wait until a variable it touched changes: one it
+-- read, one it wrote, or one a branch that retried wrote.
+retry :: STM a
+retry = StmRetry
+
+-- | Run the second transaction when the first one retries. A retrying branch
+-- discards its writes but keeps its reads, so whichever branch's answer is
+-- committed is validated against what made the choice. When both branches
+-- retry, the whole transaction waits on the reads of both and on the variables
+-- either branch wrote, because GHC keeps the entry an aborted branch leaves
+-- behind.
+orElse :: STM a -> STM a -> STM a
+orElse = StmOrElse
+
+-- | Throw an exception from inside a transaction; the write set is discarded
+-- before it reaches the caller.
+throwSTM :: Exception e => e -> STM a
+throwSTM exception = StmThrow (toException exception)
+
+-- | Handle an exception thrown by a transaction. The failed action's writes are
+-- discarded but its reads are kept, and the versions those writes were made on
+-- stay in the log: the handler continues from the state the action started in,
+-- and a commit or an exception that follows is still validated against it.
+--
+-- A plain 'Control.Exception.throw' raised while the action runs is caught the
+-- same way as 'throwSTM', which is what GHC's @catchSTM#@ does. Only such an
+-- exception's reads are missing: a host exception unwinds before the attempt
+-- records any it made after the one that raised, so the handler continues from
+-- the reads the block started with.
+catchSTM :: Exception e => STM a -> (e -> STM a) -> STM a
+catchSTM action handler = StmCatch action (\exception ->
+  case fromException exception of
+    Just matched -> handler matched
+    Nothing -> StmThrow exception)
+
+-- | Tie a recursive value inside a transaction. The body runs once with a
+-- reference to its own result, which is published when the body returns: a
+-- function the body builds can recurse through it, and applying it before the
+-- body has answered raises the guarded cell's 'ErrorCall' instead of reading a
+-- placeholder. This is the primitive the 'MonadFix' instance in
+-- "Control.Monad.STM" is built on.
+mfixSTM :: (a -> STM a) -> STM a
+mfixSTM body = StmFix body
+
+-- | Run a transaction. The attempt is interpreted optimistically and re-run
+-- whenever it loses a race at commit; a retry parks the calling thread until a
+-- variable it read changes.
+atomically :: STM a -> IO a
+atomically action = do
+  depth <- stmEnter#
+  case depth > 1 of
+    True -> do
+      stmLeave#
+      throwSome (toException NestedAtomically)
+    False -> do
+      result <- exceptionCatch# (attemptLoop action) rethrowAfterLeave
+      stmLeave#
+      pure result
+
+-- | Leave the transaction even when it throws, so the nesting depth never
+-- outlives the attempt that raised.
+rethrowAfterLeave :: SomeException -> IO a
+rethrowAfterLeave exception = do
+  stmLeave#
+  throwSome exception
+
+throwSome :: SomeException -> IO a
+throwSome exception = exceptionThrowIo# exception
+
+-- | Run an attempt and keep going until one commits, raising the exception a
+-- transaction escaped or the one that cancelled a blocked waiter.
+attemptLoop :: STM a -> IO a
+attemptLoop action = do
+  outcome <- runAttempt action (StmLog [] [] [])
+  case outcome of
+    StmThrew exception log -> do
+      valid <- validateLogLocked log
+      case valid of
+        True -> throwSome exception
+        False -> attemptLoop action
+    StmDone value log -> do
+      committed <- commit log
+      case committed of
+        True -> pure value
+        False -> attemptLoop action
+    StmRetried log -> do
+      waitForChange log
+      attemptLoop action
+
+-- | Validate an attempt's reads, writes and abandoned writes before its
+-- exception reaches the caller. An exception can be the consequence of a view a
+-- concurrent commit has since made stale; the exception is then discarded and
+-- the transaction runs again, so only a view that still matches memory raises.
+-- The writes are validated too, because a stale write entry discards the
+-- exception the same way and the re-run then decides what reaches the caller,
+-- and so are the versions a branch abandoned: GHC keeps the entry a failed
+-- branch wrote, so a commit of that variable since discards the exception even
+-- though the write itself was rolled back.
+validateLogLocked :: StmLog -> IO Bool
+validateLogLocked log = do
+  stmLock#
+  valid <-
+    case log of
+      StmLog reads writes watched -> validateLog reads writes watched
+  stmUnlock#
+  pure valid
+
+-- | Interpret one attempt.
+runAttempt :: STM a -> StmLog -> IO (StmAttempt a)
+runAttempt action log = case action of
+  StmPure value -> pure (StmDone value log)
+  StmBind first continue -> do
+    outcome <- runAttempt first log
+    case outcome of
+      StmDone value after -> runAttempt (continue value) after
+      StmRetried after -> pure (StmRetried after)
+      StmThrew exception after -> pure (StmThrew exception after)
+  StmRead variable continue -> case loggedWrite log variable of
+    Just value -> runAttempt (continue value) log
+    Nothing -> case loggedRead log variable of
+      Just value -> runAttempt (continue value) log
+      Nothing -> do
+        cell <- readCell variable
+        case cell of
+          TVarCell version value _ -> runAttempt (continue value) (recordRead variable version value log)
+  StmWrite variable value continue -> do
+    version <- writeVersion log variable
+    runAttempt continue (recordWrite variable version value log)
+  StmNew value continue -> do
+    variable <- newTVarIO value
+    runAttempt (continue variable) log
+  StmUnsafeIo action continue -> do
+    outcome <-
+      exceptionCatch# (do
+        value <- action
+        pure (Right value)) (\exception -> pure (Left exception))
+    case outcome of
+      Left exception -> pure (StmThrew exception log)
+      Right value -> runAttempt (continue value) log
+  StmRetry -> pure (StmRetried log)
+  StmThrow exception -> pure (StmThrew exception log)
+  StmCatch guarded handler -> do
+    outcome <- exceptionCatch# (runAttempt guarded log) (\exception -> pure (StmThrew exception log))
+    case outcome of
+      StmThrew exception guardedLog -> runAttempt (handler exception) (keepReads guardedLog log)
+      finished -> pure finished
+  StmOrElse first second -> do
+    left <- runAttempt first log
+    case left of
+      StmRetried leftLog -> runAttempt second (keepReads leftLog log)
+      finished -> pure finished
+  StmFix body -> do
+    slot <- newIORef# (StmRetried (StmLog [] [] []))
+    _ <- mfixIO# (\self -> runFix body log slot self)
+    readIORef# slot
+
+-- | Run one 'mfix' body inside the current attempt. The self-reference the
+-- body receives is @mfixIO#'s guarded cell: a value the body may store and
+-- hand back, but not demand before this action answers, which raises the cell's
+-- black-hole error. The result is published into the cell when the body
+-- returns, so a recursive function becomes callable as soon as the body is
+-- done, including by the rest of the same transaction. The attempt is left in
+-- the slot because @mfixIO#@ answers the value, not the log that carries the
+-- reads and writes the attempt recorded.
+runFix :: (a -> STM a) -> StmLog -> IORef (StmAttempt a) -> a -> IO a
+runFix body log slot self = do
+  outcome <- runAttempt (body self) log
+  writeIORef# slot outcome
+  case outcome of
+    StmDone value _ -> pure value
+    -- A retried or throwing body has no value to publish. The placeholder goes
+    -- into this attempt's own cell; the caller discards that cell when it
+    -- re-runs the transaction or raises, so no program can observe it.
+    StmRetried _ -> pure (unsafeCoerce# ())
+    StmThrew _ _ -> pure (unsafeCoerce# ())
+
+-- | Abandoning a branch rolls back its writes but keeps its reads: whether the
+-- branch retried or threw is what decided that the next branch -- or the
+-- exception handler -- runs, so a commit or an exception has to be validated
+-- against the state that decided it. The write entries the branch recorded are
+-- kept as versions rather than as writes, which is what GHC's trec does with the
+-- entry an aborted branch leaves behind: the commit and the exception path
+-- validate them, and a retry of the whole transaction parks on the variables
+-- they name.
+keepReads :: StmLog -> StmLog -> StmLog
+keepReads source base = case source of
+  StmLog reads writes watched -> case base of
+    StmLog _ baseWrites _ -> StmLog reads baseWrites (abandonWrites baseWrites writes watched)
+
+-- | The versions a retried branch leaves to watch: its write entries that
+-- neither the surrounding transaction nor an earlier abandoned branch already
+-- has, ahead of the ones an inner branch abandoned. A variable that is already
+-- there is left out because that entry carries the version the transaction
+-- first saw, which is the one GHC's trec keeps; the entries that stay carry
+-- their variable and version, and the value is only along for the type.
+abandonWrites :: [WriteEntry] -> [WriteEntry] -> [WriteEntry] -> [WriteEntry]
+abandonWrites baseWrites writes watched = case writes of
+  [] -> watched
+  WriteEntry variable version value : rest -> case findWrite baseWrites variable of
+    Just _ -> abandonWrites baseWrites rest watched
+    Nothing -> case findWrite watched variable of
+      Just _ -> abandonWrites baseWrites rest watched
+      Nothing -> WriteEntry variable version value : abandonWrites baseWrites rest watched
+
+recordRead :: TVar a -> Int -> a -> StmLog -> StmLog
+recordRead variable version value log = case log of
+  StmLog reads writes watched -> StmLog (ReadEntry variable version value : reads) writes watched
+
+recordWrite :: TVar a -> Int -> a -> StmLog -> StmLog
+recordWrite variable version value log = case log of
+  StmLog reads writes watched ->
+    StmLog reads (WriteEntry variable version value : dropWrite writes variable) watched
+
+-- | Remove the entry an earlier write to the same variable left, so the log
+-- keeps one entry per variable. The replacement takes the head of the write
+-- list with the newest value, and the version it carries is the one this
+-- attempt first saw, which is what GHC's trec entry keeps.
+dropWrite :: [WriteEntry] -> TVar a -> [WriteEntry]
+dropWrite entries variable = case entries of
+  [] -> []
+  WriteEntry recorded version value : rest -> case sameRead recorded variable of
+    True -> dropWrite rest variable
+    False -> WriteEntry recorded version value : dropWrite rest variable
+
+-- | The value this attempt has already written to the variable, if any, so a
+-- read after a write sees the write. It is asked before 'loggedRead', and the
+-- order is what makes the two agree: a read that came after the write is
+-- answered here, so a read entry that exists was recorded before any write to
+-- the same variable. The entries are identity-compared first; a match names the
+-- same cell, so the recorded value has the variable's type even though the log
+-- does not carry that equality.
+loggedWrite :: StmLog -> TVar a -> Maybe a
+loggedWrite log variable = case log of
+  StmLog _ writes _ -> case findWrite writes variable of
+    Just (_, value) -> Just value
+    Nothing -> Nothing
+
+findWrite :: [WriteEntry] -> TVar a -> Maybe (Int, a)
+findWrite entries variable = case entries of
+  [] -> Nothing
+  WriteEntry recorded version value : rest -> case sameRead recorded variable of
+    True -> Just (version, unsafeCoerce# value)
+    False -> findWrite rest variable
+
+-- | The version a write is recorded against: the one this attempt first saw for
+-- the variable, either by writing it or by reading it, and otherwise the version
+-- the cell has now. A later write to the same variable keeps the first entry's
+-- version, as GHC's write entry does, so a commit that changed the variable
+-- since makes the attempt re-run.
+writeVersion :: StmLog -> TVar a -> IO Int
+writeVersion log variable = case log of
+  StmLog reads writes _ -> case findWrite writes variable of
+    Just (version, _) -> pure version
+    Nothing -> case findRead reads variable of
+      Just (version, _) -> pure version
+      Nothing -> readVersion variable
+
+-- | The value this attempt first read from the variable, if it has read it
+-- already. A transaction reads one value per variable: reading the same one
+-- again answers what the attempt saw first, even when another thread has
+-- committed a new value in between. The commit validates that value, so an
+-- attempt whose view went stale re-runs instead of mixing the two views.
+loggedRead :: StmLog -> TVar a -> Maybe a
+loggedRead log variable = case log of
+  StmLog reads _ _ -> case findRead reads variable of
+    Just (_, value) -> Just value
+    Nothing -> Nothing
+
+findRead :: [ReadEntry] -> TVar a -> Maybe (Int, a)
+findRead entries variable = case entries of
+  [] -> Nothing
+  ReadEntry recorded version value : rest -> case sameRead recorded variable of
+    True -> Just (version, unsafeCoerce# value)
+    False -> findRead rest variable
+
+sameRead :: TVar a -> TVar b -> Bool
+sameRead left right = case left of
+  TVar leftCell -> case right of
+    TVar rightCell -> sameCell leftCell rightCell
+
+readCell :: TVar a -> IO (TVarCell a)
+readCell variable = case variable of
+  TVar cell -> readMVar# cell
+
+readVersion :: TVar a -> IO Int
+readVersion variable = do
+  cell <- readCell variable
+  case cell of
+    TVarCell version _ _ -> pure version
+
+-- | How many waiters a variable holds. Only a commit, or the waiter taking its
+-- own gate back, removes one, so a wait that ends without taking its gate back
+-- leaves it registered until the next commit of the variable walks the list.
+-- Exposed so the test suite can measure that; it is not part of
+-- 'Control.Concurrent.STM'.
+waiterCount :: TVar a -> IO Int
+waiterCount variable = do
+  cell <- readCell variable
+  case cell of
+    TVarCell _ _ waiters -> pure (length waiters)
+
+takeCell :: TVar a -> IO (TVarCell a)
+takeCell variable = case variable of
+  TVar cell -> takeMVar# cell
+
+putCell :: TVar a -> TVarCell a -> IO ()
+putCell variable cell = case variable of
+  TVar other -> putMVar# other cell
+
+-- | Commit the attempt: re-validate every recorded version under the commit
+-- lock -- the reads, the writes and the versions a branch abandoned -- then
+-- apply the writes and bump the versions of the variables they name. The
+-- abandoned entry is validated because GHC's trec keeps it: the write is rolled
+-- back, but an attempt that saw a variable before a concurrent commit decided
+-- from that older state, so it re-runs instead of committing. A read-only
+-- transaction takes the lock to validate too: its reads have to match a state
+-- that no concurrent commit is halfway through.
+commit :: StmLog -> IO Bool
+commit log = case log of
+  StmLog [] [] [] -> pure True
+  StmLog reads writes watched -> do
+    stmLock#
+    valid <- validateLog reads writes watched
+    case valid of
+      True -> applyWrites writes
+      False -> pure ()
+    stmUnlock#
+    pure valid
+
+validateReads :: [ReadEntry] -> IO Bool
+validateReads entries = case entries of
+  [] -> pure True
+  ReadEntry variable version _ : rest -> do
+    current <- readVersion variable
+    case current == version of
+      True -> validateReads rest
+      False -> pure False
+
+-- | Validate the version each write was recorded against.
+validateWrites :: [WriteEntry] -> IO Bool
+validateWrites entries = case entries of
+  [] -> pure True
+  WriteEntry variable version _ : rest -> do
+    current <- readVersion variable
+    case current == version of
+      True -> validateWrites rest
+      False -> pure False
+
+-- | Apply the writes. The log holds one entry per variable, so no cell is
+-- written twice and the order the entries are applied in only decides the order
+-- of unrelated cells, which nothing can observe.
+applyWrites :: [WriteEntry] -> IO ()
+applyWrites entries = case entries of
+  [] -> pure ()
+  WriteEntry variable _ value : rest -> do
+    cell <- takeCell variable
+    case cell of
+      TVarCell version _ waiters -> do
+        putCell variable (TVarCell (version + 1) value [])
+        wakeStale (reverse waiters) (version + 1)
+    applyWrites rest
+
+-- | Wake the waiters whose version the commit made stale, in the order they
+-- registered, so the list arrives oldest first. A waiter whose version is the
+-- new one still has the value it read, so it stays parked.
+wakeStale :: [Waiter] -> Int -> IO ()
+wakeStale waiters newVersion = case waiters of
+  [] -> pure ()
+  Waiter version gate : rest -> do
+    case version == newVersion of
+      True -> pure ()
+      False -> do
+        _ <- tryPutMVar# gate Nothing
+        pure ()
+    wakeStale rest newVersion
+
+-- | Wait until a variable the attempt touched changes, or until another thread
+-- signals this one. The gate is registered on the version the attempt recorded
+-- for every read and every write, including the writes a branch abandoned by
+-- retrying or by throwing into a handler: a write-only attempt -- which has no
+-- read to wait on -- parks on its write entry, as GHC's does, and a commit that
+-- changed the written variable since the write re-runs it. An attempt that recorded no version at all cannot
+-- be woken by any commit, so it is reported as blocked indefinitely instead of
+-- parking forever.
+--
+-- However the wait ends -- an ordinary wake, the signal a 'throwTo' delivers,
+-- or an exception raised at the blocking call -- the gate is taken back out of
+-- the waiter lists before the wait returns or raises, so a thread that woke or
+-- was cancelled leaves nothing behind for a later commit to walk.
+waitForChange :: StmLog -> IO ()
+waitForChange log = case log of
+  StmLog [] [] [] -> throwSome (toException BlockedIndefinitelyOnSTM)
+  StmLog _ _ _ -> do
+    gate <- newEmptyMVar# :: IO (MVar (Maybe SomeException))
+    threadBind# gate
+    ready <- registerWaiters log gate
+    case ready of
+      False -> pure ()
+      True -> do
+        outcome <-
+          exceptionCatch# (do
+            signal <- takeMVar# gate
+            pure (Right signal)) (\exception -> pure (Left exception))
+        unregisterWaiters log gate
+        case outcome of
+          Left exception -> throwSome exception
+          Right signal -> case signal of
+            Nothing -> pure ()
+            Just exception -> throwSome exception
+
+-- | Publish this thread's gate on every variable the attempt touched, then
+-- answer whether the thread may sleep. The recorded versions are re-validated
+-- under the commit lock, so a commit that landed between the attempt and this
+-- registration cannot be missed; when one did, the thread goes straight back to
+-- running instead of parking.
+registerWaiters :: StmLog -> MVar (Maybe SomeException) -> IO Bool
+registerWaiters log gate = case log of
+  StmLog reads writes watched -> do
+    stmLock#
+    valid <- validateLog reads writes watched
+    case valid of
+      True -> addLogWaiters reads writes watched gate
+      False -> pure ()
+    stmUnlock#
+    pure valid
+
+-- | Take this attempt's gate back out of every variable the log names. A commit
+-- clears the waiter list only of a variable it writes, so the removal is what
+-- takes the gate off the variables the waking commit did not write, and off all
+-- of them when the wait ends in an exception, which no commit of this thread
+-- follows. Each cell is taken through the same @MVar@ a commit takes, and that is
+-- enough: a commit that has already replaced the cell wrote the variable and
+-- cleared its list, and one that has not taken it sees the filtered list, so no
+-- removal is lost. It needs no @stmLock#@ -- unlike 'registerWaiters', it
+-- publishes nothing a commit could miss, and parking every woken thread on the
+-- commit lock made the wake pay for the whole commit path.
+unregisterWaiters :: StmLog -> MVar (Maybe SomeException) -> IO ()
+unregisterWaiters log gate = case log of
+  StmLog reads writes watched -> removeLogWaiters reads writes watched gate
+
+-- | The variables all three lists name. Like registration it leaves a write
+-- entry alone when the reads already name its variable: the read entry is the one
+-- that published the gate for it, so removing it there is the whole job and the
+-- cell is visited once. The write and watched lists can still both name a
+-- variable -- it was abandoned and then written -- and that entry is a second
+-- waiter, so both are visited.
+removeLogWaiters
+  :: [ReadEntry]
+  -> [WriteEntry]
+  -> [WriteEntry]
+  -> MVar (Maybe SomeException)
+  -> IO ()
+removeLogWaiters reads writes watched gate = do
+  removeWaiters reads gate
+  removeWriteWaiters reads writes gate
+  removeWriteWaiters reads watched gate
+
+removeWaiters :: [ReadEntry] -> MVar (Maybe SomeException) -> IO ()
+removeWaiters entries gate = case entries of
+  [] -> pure ()
+  ReadEntry variable _ _ : rest -> do
+    removeWaiter variable gate
+    removeWaiters rest gate
+
+removeWriteWaiters :: [ReadEntry] -> [WriteEntry] -> MVar (Maybe SomeException) -> IO ()
+removeWriteWaiters reads entries gate = case entries of
+  [] -> pure ()
+  WriteEntry variable _ _ : rest -> case recordedRead reads variable of
+    True -> removeWriteWaiters reads rest gate
+    False -> do
+      removeWaiter variable gate
+      removeWriteWaiters reads rest gate
+
+-- | Remove a gate from a variable's waiter list, keeping the version, the value
+-- and the other waiters as they are. The list holds the newest waiter first and
+-- the order of the rest is preserved.
+removeWaiter :: TVar a -> MVar (Maybe SomeException) -> IO ()
+removeWaiter variable gate = do
+  cell <- takeCell variable
+  case cell of
+    TVarCell version value waiters ->
+      putCell variable (TVarCell version value (withoutGate gate waiters))
+
+withoutGate :: MVar (Maybe SomeException) -> [Waiter] -> [Waiter]
+withoutGate gate waiters = case waiters of
+  [] -> []
+  Waiter version entry : rest -> case sameMVar# entry gate of
+    True -> rest
+    False -> Waiter version entry : withoutGate gate rest
+
+-- | Validate every version the attempt recorded: the reads, the writes it would
+-- apply and the writes a branch abandoned. A commit validates them before
+-- applying its writes, a retry before parking and the exception path before
+-- raising, because in all three the question is the same -- has the state the
+-- attempt saw moved on -- and a branch that rolled its write back still decided
+-- from that state. A write is validated even though its value was never read:
+-- GHC's trec holds one entry per variable and the entry carries the version the
+-- variable had when the write was made, so a transaction that wrote a variable
+-- it never read still re-runs when that variable was committed in between. A
+-- variable the attempt read and then wrote is in two lists and so is checked
+-- twice; that is harmless, because the write keeps the version the read saw, and
+-- it saves 'recordWrite' from having to search the reads. The write and watched
+-- lists can name the same variable too -- it was abandoned and then written --
+-- with the versions each saw, and both are checked: a commit that moved the
+-- variable past either one re-runs the attempt.
+validateLog :: [ReadEntry] -> [WriteEntry] -> [WriteEntry] -> IO Bool
+validateLog reads writes watched = do
+  readsValid <- validateReads reads
+  case readsValid of
+    True -> do
+      writesValid <- validateWrites writes
+      case writesValid of
+        True -> validateWrites watched
+        False -> pure False
+    False -> pure False
+
+-- | Register the gate on everything the log holds: the reads, the writes the
+-- attempt would apply and the versions an abandoned branch left behind. A
+-- variable that was read and then written appears in both lists with the same
+-- version -- the write keeps the version the read saw -- so its write entry adds
+-- no waiter the read entry has not already added.
+addLogWaiters :: [ReadEntry] -> [WriteEntry] -> [WriteEntry] -> MVar (Maybe SomeException) -> IO ()
+addLogWaiters reads writes watched gate = do
+  addWaiters reads gate
+  addWriteWaiters reads writes gate
+  addWriteWaiters reads watched gate
+
+addWaiters :: [ReadEntry] -> MVar (Maybe SomeException) -> IO ()
+addWaiters entries gate = case entries of
+  [] -> pure ()
+  ReadEntry variable version _ : rest -> do
+    addWaiter variable version gate
+    addWaiters rest gate
+
+addWriteWaiters :: [ReadEntry] -> [WriteEntry] -> MVar (Maybe SomeException) -> IO ()
+addWriteWaiters reads entries gate = case entries of
+  [] -> pure ()
+  WriteEntry variable version _ : rest -> case recordedRead reads variable of
+    True -> addWriteWaiters reads rest gate
+    False -> do
+      addWaiter variable version gate
+      addWriteWaiters reads rest gate
+
+-- | Whether the attempt already recorded a read of the variable. That read
+-- carries the version the write entry does, so its waiter already watches the
+-- variable for this attempt.
+recordedRead :: [ReadEntry] -> TVar a -> Bool
+recordedRead entries variable = case findRead entries variable of
+  Just _ -> True
+  Nothing -> False
+
+-- | Register a gate on a variable, at the front of the cell's list. The list
+-- holds the newest waiter first: appending put every waiter already parked
+-- through a copy, so registering the n-th reader of one hot variable cost n
+-- list cells and parking n readers cost O(n^2). Prepending one cell makes a
+-- registration constant, and 'applyWrites' reverses the list before it wakes
+-- so the waiters still wake in the order they registered.
+addWaiter :: TVar a -> Int -> MVar (Maybe SomeException) -> IO ()
+addWaiter variable version gate = do
+  cell <- takeCell variable
+  case cell of
+    TVarCell current value waiters ->
+      putCell variable (TVarCell current value (Waiter version gate : waiters))

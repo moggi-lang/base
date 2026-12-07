@@ -762,11 +762,111 @@ intersectBy eq xs ys = [x | x <- xs, any (eq x) ys]
 (\\) xs ys = foldl (\acc y -> delete y acc) xs ys
 
 -- Ordered lists -------------------------------------------------------------
+-- | The 'sort' function implements a stable sorting algorithm.
+-- It is a special case of 'sortBy', which allows the programmer to supply
+-- their own comparison function.
+--
+-- Elements are arranged from lowest to highest, keeping duplicates in
+-- the order they appeared in the input.
+--
+-- The argument must be finite.
+--
+-- ==== __Examples__
+--
+-- >>> sort [1,6,4,3,2,5]
+-- [1,2,3,4,5,6]
+--
+-- >>> sort "haskell"
+-- "aehklls"
 sort :: Ord a => [a] -> [a]
-sort xs = sortBy compare xs
+sort xs = actualSort (>) xs
 
+-- | The 'sortBy' function is the non-overloaded version of 'sort'.
+-- The argument must be finite.
+--
+-- The supplied comparison relation is supposed to be reflexive and antisymmetric,
+-- otherwise, e. g., for @\_ _ -> GT@, the ordered list simply does not exist.
+-- The relation is also expected to be transitive: if it is not then 'sortBy'
+-- might fail to find an ordered permutation, even if it exists.
 sortBy :: (a -> a -> Ordering) -> [a] -> [a]
-sortBy cmp xs = listFoldl (\acc x -> insertBy cmp x acc) [] xs
+sortBy cmp xs = actualSort (\x y -> cmp x y == GT) xs
+
+-- GHC's mergesort replaced by a better implementation, 24/12/2009. It is a
+-- stable merge sort over ascending and descending runs (the nhc12 algorithm by
+-- Thomas Nordin, after Richard O'Keefe's "A smooth applicative merge sort"),
+-- with the two-, three- and four-way merges fused.
+actualSort :: (a -> a -> Bool) -> [a] -> [a]
+actualSort gt ns = case ns of
+  [] -> []
+  a : [] -> [a]
+  a : b : [] -> merge [a] [b]
+  a : b : c : [] -> merge3 [a] [b] [c]
+  a : b : c : d : [] -> merge4 [a] [b] [c] [d]
+  _ -> mergeAll (sequences ns)
+  where
+    -- Runs are collected newest-first and reversed at the end. The scan is a
+    -- strict left fold over the tail: 0 starts a run, 1 extends a descending
+    -- run (which answers ascending), 2 extends an ascending run. A direct
+    -- recursive spelling (`x : sequences rest`, a composed `(a:)` chain for an
+    -- ascending run) kept one frame per run or per element, which overflows
+    -- the default JVM stack; `listFoldl` is already a loop.
+    sequences xs = case xs of
+      [] -> []
+      x : rest -> let (mode, current, acc, runs) = listFoldl step (0, x, [x], []) rest
+                      finished = case mode of
+                    0 -> [current] : runs
+                    1 -> (current : acc) : runs
+                    _ -> reverse (current : acc) : runs
+                  in reverse finished
+      where
+        step state b = case state of
+          (0, current, _, runs) -> case gt current b of
+            True -> (1, b, [current], runs)
+            False -> (2, b, [current], runs)
+          (1, current, acc, runs) -> case gt current b of
+            True -> (1, b, current : acc, runs)
+            False -> (0, b, [b], (current : acc) : runs)
+          (_, current, acc, runs) -> case gt current b of
+            False -> (2, b, current : acc, runs)
+            True -> (0, b, [b], reverse (current : acc) : runs)
+    mergeAll runs = case runs of
+      x : [] -> x
+      _ -> mergeAll (reduceOnce runs)
+    -- Groups of runs are merged by a fold, so neither their count nor the
+    -- length of a run reaches the stack. A stable merge is associative, so
+    -- the fixed groups below answer the same list as the upstream fused
+    -- two-, three- and four-way merges.
+    reduceOnce runs =
+      let (pending, out) = listFoldl reduceStep ([], []) runs
+          finished = case pending of
+        [] -> out
+        a : [] -> a : out
+        b : a : [] -> merge a b : out
+        c : b : a : [] -> merge3 a b c : out
+        _ -> out
+      in reverse finished
+    reduceStep _p0 run = case (_p0, run) of
+      ((pending, out), run) -> case pending of
+        c : b : a : [] -> ([], merge4 a b c run : out)
+        _ -> (run : pending, out)
+    -- A strict merge is a fold over both inputs: each step moves one head to
+    -- the reversed output. The direct spelling (`a : merge as ys`) kept one
+    -- frame per element, which overflows the default JVM stack on a long run.
+    merge xs ys =
+      let (_, _, acc) = listFoldl mergeStep (xs, ys, []) (xs ++ ys)
+      in reverse acc
+    mergeStep _p0 _p1 = case (_p0, _p1) of
+      ((left, right, acc), _) -> case left of
+        [] -> case right of
+          [] -> (left, right, acc)
+          b : bs -> (left, bs, b : acc)
+        a : as -> case right of
+          [] -> (as, right, a : acc)
+          b : bs -> case gt a b of
+            True -> (left, bs, b : acc)
+            False -> (as, right, a : acc)
+    merge3 xs ys zs = merge xs (merge ys zs)
+    merge4 xs ys zs ws = merge (merge xs ys) (merge zs ws)
 
 -- | \(\mathcal{O}(n)\). The 'insert' function takes an element and a list and
 -- inserts the element into the list at the first position where it is less than
